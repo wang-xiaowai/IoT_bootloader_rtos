@@ -1,0 +1,375 @@
+# bootloader_ac6_test AI 交接记忆
+
+> 更新时间：2026-09-11（章节按时间顺序追加，越靠后越新；最新状态见文末）
+> 本文件是后续 AI 接手项目时的首要上下文。事实以当前源码、当前 Keil Target 和最新构建产物为准；历史讨论不等于已经实现。
+> 阅读时注意：前文结论可能已被后文推翻，凡两处冲突一律以后文为准。每个阶段只记录"当时的边界"，不等于当前边界。
+
+## 1. 用户要求与工作方式
+
+- 今后唯一默认开发目录：`D:\jieli_project\bootloader_ac6_test`。
+- 不再默认修改旧目录 `D:\jieli_project\bootloader`；需要对照旧工程时只能读取，除非用户明确要求修改。
+- 修改代码前先读取当前文件和相关源码，不能按旧会话记忆猜测。
+- 方案或代码要带必要的中文注释，注释重点解释“为什么这样做”，避免逐行翻译代码。
+- 嵌入式问题优先拿示波器/逻辑分析仪数据、日志、当前 map 和反汇编说话。
+- 诊断静态链接、符号、段、大小、地址归属时使用 `debug-map-first`；程序卡死/HardFault 时使用 `crash-scene-analysis`；阶段学习总结使用 `learning-summary`。
+- 学习总结必须保留方案演进过程：写清初始需求和方案、当时为何合理、后来暴露的具体缺陷、新方案改变了什么、对应解决了什么以及当前边界。不要把历史改写成“一开始就用了最终高级方案”。
+- 源码含 Wi-Fi、MQTT、天气 API 等敏感配置。任何交接、日志整理和回复都不得复制或回显这些值。
+
+## 2. 当前工程与工具链基线
+
+- Git 仓库：是。
+- 当前分支：`main`。
+- 本次核对时提交：`0edb5ba`。
+- 工作区已有多项用户修改和未跟踪设计文档；这些不是可随意清理的临时文件。不要执行 `git reset --hard`、`git checkout --` 或覆盖无关修改。
+- Keil 工程：`project.uvprojx`。
+- 当前主要 Target：`Target_AC6`。
+- 编译器：ArmClang 6.23（AC6）。
+- 优化等级：O1；工程 XML 中 `Optim=2`。
+- `core_cm3.c` 已从工程文件列表移除，`core_cm3.h`、启动汇编和系统文件仍保留。
+- 最新已核实构建：0 error、0 warning。
+- 最新 build log：`Objects/project.build_log.htm`。
+- 最新 map：`Listings/project.map`。
+- 最近一次明确核实的完整构建：Code=23804，RO-data=16468，RW-data=292，ZI-data=2740，0 error、0 warning；构建时间为 2026-09-08 19:39:42。
+- 2026-09-06 19:03 的最新 build log 虽然末尾显示 0 error、0 warning，但中间出现 `CreateProcess failed`，不能把该次产物当作可靠的新基线；下次改代码后必须完整重建并重新核对。
+- 当前链接报告的最大栈使用为 776 bytes，加上不可追踪的函数指针路径仍需保留余量；启动文件配置栈为 1024 bytes。
+
+开始新任务前至少执行：
+
+```text
+1. git status --short
+2. 确认当前 Target 是 Target_AC6
+3. 修改后重新 Build
+4. 检查 build log 的编译器、0 error/0 warning 和 Program Size
+5. 涉及符号/地址/大小时确认 map 时间戳属于这次构建
+```
+
+## 3. 系统结构与调度模型
+
+本项目是裸机协作式调度，不是抢占式 RTOS。调度器按任务表顺序检查：
+
+```c
+if ((g_sys_tick - last_tick) >= interval) {
+    last_tick = g_sys_tick;
+    task();
+}
+```
+
+当前任务周期：
+
+| 任务 | 周期 |
+|---|---:|
+| `led_task` | 100 ms |
+| `dht11_task` | 1 ms（只推进状态机；内部每 3000 ms 启动一次采样） |
+| `oled_task` | 1000 ms |
+| `key_task` | 10 ms |
+| `st7789_task` | 500 ms |
+| `AT_flow_task` | 20 ms |
+
+核心结论：任务“到期”只代表获得运行资格，不保证那个时刻立即执行。任一任务内部忙等、轮询或批量刷屏，都会推迟后续所有任务。因此逻辑分析仪看到的 key 周期抖动，首先应与前序任务执行时间对齐，而不是先怀疑 SysTick 不准。
+
+测量标记：
+
+- PA6：`key_task` 时序标记（逻辑分析仪通道 0）。
+- PB12：当前临时作为 `AT_flow_task` 时序标记（进入拉高，由调度器在该任务返回后拉低；逻辑分析仪第二条波形/D1）。
+- PA2：ESP USART TX（通道 3）。
+
+## 4. 已确认的阻塞时间与因果关系
+
+- ST7789 修改前，一次时间信息完整刷新约 90 ms，使 10 ms 的 `key_task` 周期拉长到约 90～96 ms。
+- ST7789 改成时钟变化字符局部刷新后，一次刷新约 9.55 ms，key 最大间隔降到约 10.5 ms。
+- 继续优化 `st7789_spi_write()` 后，同类刷新约 3.3 ms。
+- DHT11 原实现一次读取实测阻塞约 22.9 ms，导致 key 周期拉长到约 30.9 ms；现已把 19 ms 起始低电平拆到跨调度周期状态机中，只保留约 4 ms 的同步数据位采样。
+- OLED 原实现每次任务约 125.79 ms；加入最终显示值缓存和同页连续批量 I2C 写入后，用户实测：无数据变化约 1.75 us、有数据变化约 5.68 ms、有按键事件约 4.2 ms。
+- DHT11 状态机和 OLED 批量写入完成后，短时间观察曾看到 `key_task` 固定 10 ms；随后一分钟正常运行采样仍发现约 20～32 ms 的偶发间隔。
+- 一分钟波形已证明偶发延迟至少有两个来源：部分长间隔与 `AT_flow_task` 宽脉冲重合，部分长间隔发生时 AT 脉冲仍很窄。不能把所有 key 延迟都归因于 AT，也不能因为 DHT11 的 19 ms 已拆分就宣称调度长尾已完全解决。
+- 已截图确认的非 AT 长间隔约为 23、26、27、29、32 ms。下一次定位应分别给 `oled_task`、`st7789_task` 和 DHT11 同步读取阶段加独立标记；其中 ST7789 数据区域同步重绘是首要嫌疑，但尚未由独立通道证实。
+
+这些是用户硬件实测值。后续每次优化都应继续用 PA6/PB12/PA2 对齐验证，不能只看代码推断。
+
+## 5. ST7789 已完成的优化
+
+### 5.1 显示层局部刷新
+
+`st7789_task()` 已保存上一次显示状态，只在数据变化时刷新对应区域。时钟 `HH:MM` 使用字符缓存，只重画变化的字符。
+
+关键原理：放大字符绘制函数同时发送前景色和背景色，新字符本身可以覆盖旧字符，所以不需要先清空整个 160×64 时钟区域。
+
+设计文档：`docs/superpowers/specs/2026-09-02-st7789-clock-partial-refresh-design.md`。
+
+### 5.2 SPI 热路径优化
+
+当前 `st7789_spi_write()`：
+
+- 热路径直接读取 `SPI1->SR` 和写 `SPI1->DR`。
+- TXE 已就绪时不调用等待函数。
+- 只有 TXE 未就绪的罕见慢路径才调用带 DWT 超时保护的等待。
+- 批量传输期间保持 CS 有效，在完整窗口数据发完后才等待 BSY 清零并拉高 CS。
+
+因此从约 9.55 ms 降到约 3.3 ms 的主要收益，不是“降低 SPI 预分频”，而是消除了每字节重复调用 `DWT_Tick_Get()`、`SPI_I2S_GetFlagStatus()`、参数断言和函数调用的开销，并减少 CS/BSY 操作。
+
+不要盲目继续降低 SPI 预分频。提高 SPI 时钟前先核对 ST7789 允许频率、STM32 APB2/SPI1 实际时钟、线长与波形质量，并做长时间花屏/丢像素测试。
+
+## 6. DHT11 与 OLED 当前状态
+
+### DHT11
+
+- 已实现 `dht11_init()` / `dht11_process()` 状态机。
+- 19 ms 起始低电平由 `DHT11_PHASE_START_LOW` 跨调度周期等待，期间 CPU 可继续运行其他任务。
+- `dht11_task` 每 1 ms 调用只推进状态；2026-09-08 已把传感器完整采样启动间隔从 1000 ms 改为 3000 ms，以满足 DHT11 手册大于 2 秒的采样周期要求。
+- 起始低电平结束后的 30 us 释放窗口和 40 bit 采样仍在一次调用内同步完成，约占用 4 ms；这是当前有意保留的边界。
+- 首次调用立即启动采样，避免 OLED 第一次刷新前只有默认无效数据。
+- 用户真机已确认：拆分后不再出现原先由连续 22.9 ms DHT11读取直接造成的 key 延迟；但系统仍有其他长尾来源。
+- `bsp/dht11.c` 中部分注释仍写“1s采样间隔”，已经与 `DHT11_SAMPLE_INTERVAL_MS=3000U` 不一致；后续只修正文案即可，不要误改状态机行为。
+
+### OLED
+
+- 已实现 `oled_show_string_batch()`：同一页的连续字符在一次 I2C 数据事务内发送，上下半页各一笔，失败路径会发送 STOP。
+- `oled_task()` 缓存最终显示的温湿度整数、固定标题、错误区和按键状态，只在实际显示内容变化时写入。
+- 温湿度使用固定三字符宽度，避免数值变短后旧字符残留；只有 I2C 写成功才更新缓存，失败会在后续周期重试。
+- 用户真机实测：无变化约 1.75 us，温湿度数据变化约 5.68 ms，按键显示事件约 4.2 ms；显示功能检查正常。
+- 设计文档：`docs/superpowers/specs/2026-09-06-oled-batch-text-write-design.md`。
+
+## 7. AT、MQTT 与串口状态机
+
+### 已确认原则
+
+- `AT+CWSTATE?` 只查询 Wi-Fi 状态，不会因为“查询命令”本身主动重连；重连来自 ESP 的自动连接配置/后台行为。
+- `AT+MQTTCONN?` 也只查询 MQTT 状态，不会主动重连。
+- 启动命令中的 `AT+MQTTCONN=...,1` 已开启 ESP MQTT 自动重连。
+- 发出一条需要 ACK 的 AT 命令后必须立即 `return`，保证“发送—等待 ACK”是一对原子动作，避免同一次调度又发送第二条命令污染 ACK 归属。
+- `+MQTTSUBRECV` 是异步事件；它与普通 AT ACK 共用 USART2 物理接收通道，但不再共用同一份业务消息存储。
+
+### 已实现的 Wi-Fi 主动重连
+
+- Wi-Fi 状态由全局 `g_wifi_sate` 保存；周期查询仍负责更新状态，查询命令本身不承担重连。
+- 检测到既非 CONNECTED 也非 CONNECTING 后，MCU 主动发送 Wi-Fi 重连命令，并用 `g_wifi_reconnect_waiting` 独占当前 ACK。
+- AT 任务每 20 ms 检查结果；3 s 是无响应时的超时上限，不是固定等待。收到 OK 或 ERROR 都会立即结束本次等待。
+- 收到 ERROR 或超时后没有退避；下一轮调度继续尝试，符合用户当前“固定 3 秒超时、不要退避”的要求。
+- Wi-Fi 重连等待使用普通 OK/ERROR，不需要另造 `AT_ACK_WIFI_STATE` 类型；Wi-Fi 查询结果与重连命令 ACK 是两种不同语义。
+
+### PC/MQTT 下发：从单 `rxbuf` 演进到双缓冲
+
+初始实现只有 `rxbuf`：它既保存当前同步 ACK，也保存异步 `+MQTTSUBRECV`。这在早期只有“发送 AT 命令—等待回复”的串行需求时是合理的；加入 PC 异步下发后暴露了两个边界：
+
+1. ISR 完成一帧后会复位 `rx_len`，下一条消息从 `rxbuf[0]` 开始写。若上一条完整 MQTT 消息尚未解析，其内容可能被后续串口数据改写。
+2. MQTT 解析依赖同一可变 `rxbuf` 时，只能跟普通 ACK 流程一起等串口事务结束，无法提前独立消费，导致本地动作也继承当前 AT 命令的等待时间。
+
+当前针对性方案不是环形队列，而是两个逻辑邮箱：
+
+- `rxbuf[1024]` 继续作为 USART2 的逐字节接收工作区和普通同步 ACK 内容区。
+- ISR 识别完整 `+MQTTSUBRECV...\r\n` 后，将该帧连同字符串结束符复制到 `mqtt_event_buf[256]`，再置 `rx_mqtt_flag`。
+- 无论 MQTT 邮箱忙或长度不合适，完整帧结束后都复位 `rx_len`，避免丢弃的帧污染下一条普通 ACK。
+- `mqtt_event_buf` 是单槽邮箱：`rx_mqtt_flag=0` 表示 ISR 可以写，`rx_mqtt_flag=1` 表示主循环拥有并消费该快照。
+- `run_pc_push_mqtt()` 在解析期间保持 `rx_mqtt_flag=1`，解析成功或失败后才清零，避免 ISR 在解析过程中覆盖邮箱；成功路径必须在 `return true` 前清零。
+- `AT_flow_task()` 使用 `!parse_mqtt_set_state_flag && run_pc_push_mqtt()`。短路判断先检查是否已有待回复请求，避免第二条消息覆盖第一条请求的 `id_str`。
+- MQTT 解析位于 `active_idx` 判断之前，因此本地设备状态可以先更新；真正占用 USART2 的属性 `set_reply` 由 `parse_mqtt_set_state_flag` 锁存，等当前 AT 命令释放串口后发送。
+- `g_mqtt_reply_waiting` 单独等待属性回执命令的 OK/ERROR；回执 ERROR 或 1.5 s 超时会请求 MQTT 恢复。
+
+这次改变的核心不是增加一条串口，而是给异步消息一个不会被下一条同步响应改写的稳定快照，并把“本地解析执行”和“占用串口发送回执”拆开。
+
+当前有意保留的边界：
+
+- 单槽邮箱只保存一条待消费 MQTT 消息。用户的正常下发频率和固定帧长足以满足当前需求，暂不增加丢包计数，也不升级环形缓冲/消息队列。
+- `OTA_LED` 目前仍由 `atoi()` 解析，尚未严格限制为 0/1；用户明确暂缓，因为当前业务还用不上。
+- `memcpy` 每个完整 MQTT 帧只执行一次且最多复制 256 bytes，当前没有证据支持它是随机慢响应的原因。响应时间要区分本地状态更新、MCU 发出 `set_reply`、ESP/MQTT 网络完成三个阶段。
+
+### 已实现的 MQTT 分级恢复
+
+当前 `bsp/esp_at.c` 已实现 MCU 侧恢复状态机：
+
+1. MQTT 上报或下行回执失败后，将 MQTT 标为未就绪并暂停新上报。
+2. 发送 `AT+MQTTCONN?` 查询 LinkID 0 状态。
+3. 状态 6：连接与订阅存在，恢复完成。
+4. 状态 4/5：连接存在但订阅不完整，只补订阅。
+5. 状态 3：先给 ESP 10 s 自动重连窗口，再查询一次。
+6. 状态 0～2，或等待后仍是 3：执行完整重建。
+7. 查询失败 5 s 后重试一次；连续失败进入完整重建。
+8. 完整重建复用启动表，按清理会话、用户配置、长密码、连接、订阅推进；失败按 5/10/30 s 退避，之后保持 30 s。
+
+恢复等待窗口不独占串口；Wi-Fi、时间和天气周期任务仍可运行。MQTT 未恢复时只跳过 MQTT 上报，上报成功后才更新其 `last_run`，恢复后可尽快补报最新传感器数据。
+
+设计文档：`docs/superpowers/specs/2026-09-03-mqtt-reconnect-state-machine-design.md`。
+
+当前验证状态：代码已落地且 AC6 编译通过；断 Broker、断热点、自动恢复、补订阅及退避路径仍需要按设计文档做系统性硬件测试，不能写成已完全验证。
+
+### 串口仍有的限制
+
+- USART 发送仍采用轮询 TXE/TC 的同步方式，带 DWT 超时；长命令仍会短时占用 CPU。
+- USART2 RX ISR 负责识别 OK、ERROR、提示符和 MQTT 下行，并做长度保护；MQTT 有独立快照，但普通 ACK 仍共用 `rxbuf` 与一组标志，不是完整消息队列。
+- PC 下发的本地动作已经可以提前解析，但属性回执仍必须等待当前 `active_idx` 或恢复命令释放串口；这是单套普通 ACK 归属模型下的必要串行化。
+- 若以后仍出现难复现的 ACK 错配，应优先保存完整串口原始时序，再考虑环形缓冲/消息队列，不要只增加更多全局标志。
+
+### 天气查询：2026-09-06 已捕获现场
+
+周期表下标 3 是 HTTPS 天气查询。用户捕获到以下两类现场，必须分开判断：
+
+1. `[periodic]idx=3 err elapsed=... ms`
+   - 已见约 2851、4691、8835 ms。
+   - 这些时间都小于天气命令 15 s 超时，且走的是 `rx_err_flag` 分支，表示 USART2 收到了以 `ERROR\r\n` 结束的 ESP 响应。
+   - 这不是 `esp_at_parse_cloud()` 中 `sscanf(p,"%u,",&response_size)` 失败的直接表现。当前长度解析失败既没有专门日志，也不会主动置 `rx_err_flag`；若只有解析失败，流程更可能继续等到 timeout。
+   - 当前只能确定是 ESP/HTTP 执行层返回 ERROR，尚不能区分连接、DNS/TLS、HTTP状态或服务端问题。
+   - 下一步应先尝试启用 ESP-AT `AT+SYSLOG=1`，并从错误响应中提取 `ERR CODE`。官方 ESP-AT 文档说明 HTTP 错误码可区分连接失败以及 4xx/5xx 状态。不要只继续打印通用 `idx=3 err`。
+   - 当前天气失败后会把 `last_run` 更新为当前时间，因此下一次正常查询要等完整 5 分钟。后续可设计天气专用的短间隔有限重试并保留旧有效数据，但尚未实现。
+
+2. `[w_err]CITY_UNKNOWN` 后紧接 `ok`
+   - 这不是天气查询失败。解析器已经找到 JSON 中的 `"name":"..."`，只是该字符串没有与 `Maoming` 或 `Guangzhou` 完全匹配；后续天气代码和温度解析成功，所以整次命令最终打印 `ok`。
+   - 查询参数使用自动识别请求 IP。公网 IP 不变也不保证 `name` 必然是 `Guangzhou`：地点结果可能返回广州下属区县等更细粒度名称。心知天气官方示例的地点 `name` 可以是区级名称，`path` 才保存完整行政层级。
+   - 下一步先以有界方式记录实际 `name`、长度，最好同时解析 `path` 或地点 ID。若设备固定在广州，优先改用固定 V3 城市 ID；若保留自动 IP 定位，应按 `path`/ID归类，不能只严格比较最细一级 `name`。
+   - 当前日志前缀 `[w_err]CITY_UNKNOWN` 容易误导，后续应改成普通诊断信息；在看到实际返回字符串前，不得猜定具体城市或直接放宽比较。
+
+## 8. Keil Community、AC6 与 `core_cm3.c`
+
+- 原 ARMCC5/Lite 构建曾遇到 32 KiB 链接限制，MQTT 状态机加入后通过压缩日志等方式曾临时把镜像压回限制内。
+- 已激活 Keil MDK Community（非商用），许可证长期有效但缓存需要联网周期续期。
+- 为摆脱 ARMCC5/Lite 限制，当前测试副本迁移到 ArmClang 6.23。
+- 旧 CMSIS 1.30 的 `core_cm3.c` 含 ARMCC5 风格的编译器相关 intrinsic/裸函数实现，与 AC6 不兼容；从工程移除后可编译。
+- `core_cm3.c` 不是启动文件，也不负责 Reset_Handler 或 DWT 初始化。当前代码没有链接依赖其中的外部实现，所以移除后能通过；以后若新代码引用这些旧外部符号，可能出现 undefined symbol。长期稳妥方案是升级匹配 AC6 的 CMSIS，而不是永久假设该文件永远无用。
+
+## 9. O1 下 DWT 延时卡死的根因与修复
+
+现象：AC6 O1 下程序卡在 `DWT_Delay_ms()` 的 while；改 O0 后可运行，调试时源代码单步看起来甚至没有执行 `start = DWT_Tick_Get()`。
+
+根因：DWT/DEMCR 地址原先通过普通指针宏访问，没有 `volatile`。优化器可以缓存、合并或外提对 `DWT_CYCCNT` 的读取，循环里不再保证每次从硬件寄存器重读，条件可能永远不变。O0 只是偶然掩盖这个错误。优化后的内联、指令重排和调试行号映射也会让源码单步与真实指令不一一对应。
+
+当前 `System/Delay.c` 已修复为：
+
+```c
+#define DEM_CR      *(volatile uint32_t *)0xE000EDFC
+#define DWT_CYCCNT  *(volatile uint32_t *)0xE0001004
+#define DWT_CR      *(volatile uint32_t *)0xE0001000
+```
+
+当前工程已回到 O1 并成功构建。仍应在每次 DWT/时钟初始化改动后做真机运行验证，确认 CYCCNT 递增，而不是只以“编译通过”为结论。
+
+## 10. 当前优先级与建议验证顺序
+
+1. 天气 ERROR：先启用/验证 `AT+SYSLOG=1` 并保存 `ERR CODE`，区分连接失败和HTTP状态错误；不要先改 JSON 长度解析。
+2. 天气城市：打印实际 `name` 与长度；固定设备优先使用城市 V3 ID，动态定位则解析 `path`/ID后再扩展城市归类。
+3. PC 下发：分别在串口空闲、天气/时间查询等待期间和网络恢复后下发，核对本地动作、请求 ID、`set_reply` 与 ESP OK/ERROR 是否一一对应，确认无重复执行和错 ID。
+4. Wi-Fi：断热点后验证主动重连、OK 提前结束等待、ERROR 后继续重试以及无响应 3 s 超时；保留完整时间戳日志。
+5. MQTT 恢复：按断 Broker、状态 4/5、持续状态 3、补订阅和完整重建逐项做真机测试。现有恢复状态机仍含 5/10/30 s 退避；“Wi-Fi 不退避”不能误写成“所有 MQTT 恢复都不退避”。
+6. 调度长尾：用独立通道标记 OLED、ST7789 和 DHT11 同步采样，定位已经证实的非 AT 23～32 ms 延迟；不要只观察 AT 一个通道。
+7. USART TX：已实测部分 key 长间隔与 AT 宽脉冲重合。阻塞式长命令是明确来源之一；后续可设计 TX 中断/DMA异步发送，但它不能解释全部非 AT 延迟。
+8. CMSIS：有时间时升级到与 AC6 匹配的版本，消除移除旧 `core_cm3.c` 的技术债。
+
+## 11. 已知待复核代码点
+
+- `st7789_task()` 中 `last_time_valid` 在时钟块后被更新，后面的日期块又拿 `time_valid != last_time_valid` 判断有效性变化；该条件此时可能已被前一块抵消。日期数值改变仍能触发刷新，但“仅有效性改变”路径应在后续修改显示代码时一并复核。
+- 所有 DWT 超时计算都依赖 `SystemCoreClock` 正确；改变系统时钟后要更新并验证该变量。
+- 调度器在执行前写 `last_tick=g_sys_tick`，不会补跑错过的周期；这是当前语义。若以后要求严格相位或统计丢期，需要单独设计，不能只改任务周期。
+- `run_active_periodic()` 当前成功仅打印 `ok`；ERROR 已补充下标和 elapsed，但仍没有保存 ESP HTTP `ERR CODE`，timeout 也仍缺少命令语义。用户希望日志保留“哪条消息、错误信息、ACK 信息”；后续排查网络波动应继续补可观测信息，而不是只打印数字。
+- `esp_at_parse_cloud()` 的 `response_size` 失败分支仍没有专门日志；只有实际看到对应日志后才能归因到长度字段。
+- `CITY_UNKNOWN` 当前只是本地枚举未匹配，不应计作请求失败；必须先记录实际返回地点后再决定使用固定 V3 ID、解析 `path` 或扩展枚举。
+- 当前 PB12 的 AT 测量标记由 `AT_flow_task()` 入口置位、`scheduler_run()` 在任务索引 5 返回后复位，只适用于当前任务表顺序。以后调整任务顺序或移除测量代码时必须同步处理，不能把这段调试耦合长期留在通用调度器里。
+- PC 下发双缓冲与主动 Wi-Fi 重连均已编译通过，但尚不能仅凭构建结果宣称真机异常路径完全验证。
+
+## 12. 新会话建议开场
+
+```text
+请先读取 D:\jieli_project\bootloader_ac6_test\AI交接记忆.md，
+再读取当前 git status、相关源码、最新 build log/map。
+开发只在 D:\jieli_project\bootloader_ac6_test 进行。
+请区分“已经落地并编译通过”“用户硬件实测”“仅设计未验证”，
+不要回显源码中的任何账号、密码、Token、服务器或 API 密钥。
+```
+
+## 13. 2026-09-08 OTA 实现与真机基线
+
+### 13.1 两个工程与当前正式开关
+
+- App 工程仍是 `D:\jieli_project\bootloader_ac6_test`，当前提交 `0edb5ba`，工作区有用户未提交修改，禁止覆盖或清理。
+- Boot 工程是 `D:\jieli_project\boot`，当前提交 `b279afa`，`User/flash.c`、`flash.h`、`main.c`、`ota_image.h`、`ota_transaction.c`、`ota_transport.c` 有未提交实现，均需保留。
+- App 中 `APP_OTA_REQUEST_WRITE_TEST=0U`、`APP_OTA_E2E_TEST=0U`；Boot 中五个 `BOOT_*_TEST` 诊断开关均为 0U。当前运行的是正式路径，不是诊断固件。
+- Boot 最新已核实构建：Code=8170，RO-data=278，RW-data=100，ZI-data=2660，0 error、0 warning。
+
+### 13.2 单 App 区布局与数据流
+
+```text
+0x08000000~0x080037FF  Boot
+0x08003800~0x08003BFF  升级事务记录页
+0x08003C00~0x08003FFF  App 升级请求页
+0x08004000~0x080040FF  256 字节固件包头
+0x08004100~             App 向量表和 payload
+```
+
+App 侧 `ota_request_write()` 只擦写请求页，以两个 16 位半字写入 `0xA5A5A5A5` 并回读；`ota_request_write_and_reset()` 只有写入成功才调用 `NVIC_SystemReset()`。复位后 Boot 看到请求，才进入 `run_c3_upgrade()`。
+
+Boot 的正式 C3 路径：查询 INFO，先提交 WRITING，按块拉取并用 CRC16 检查串口块，先写 offset `0x400` 到末尾，最后写第 0 页；随后追加 VERIFYING，检查包头、目标 ID、版本、长度、payload CRC32、MSP 和 Reset_Handler，成功后追加 VALID、清请求页并跳 App。未完成事务只能使用版本、总长和 payload CRC 都相同的 C3 缓存恢复。单 App 方案没有旧版本回滚，C3 缓存丢失时依赖电脑本地救援。
+
+### 13.3 CRC 分层
+
+- payload CRC32：只覆盖 App payload。
+- header CRC32：只覆盖包头偏移 0~251，保护头部元数据。
+- STMOTA DATA CRC16-CCITT-FALSE：只保护单个串口数据块，用于块级拒绝与重试。
+- 三者算法或覆盖范围不同，数值不相等是正常现象；只能比较同一层两端的计算结果。
+
+### 13.4 模拟 C3 与本地救援不能混淆
+
+- `tools/stmota_mock_c3.py`：电脑模拟 ESP32-C3，Boot 主动发 `AT+STMOTAINFO?` 和 READ 请求；只有请求魔数存在或事务未完成时进入。
+- `upgrade_send.py`：电脑主动向 Boot 的 AA55 救援解析器发送 START/DATA/END；App 无效且没有 C3 触发条件时使用。
+- `upgrade_send.py` 文件内默认端口现为 COM4（与 `stmota_upload.py` 一致），命令行 `--port` 仍可覆盖。设备为 CH340。原文写于 2026-09-08 时默认值还是 COM5，现已统一为 COM4。
+
+### 13.5 当前 v6 真机状态
+
+- 最新 App payload：40568 bytes；完整包：40824 bytes；版本 6。
+- payload CRC32=`0xBA9D07DC`，header CRC32=`0x8E8B57D6`。
+- 2026-09-08 通过 COM4 本地救援发送 START、160 个 DATA 块和 END，全部 ACK；这次是本地救援，不是模拟 C3 拉取。
+- 跳转后 PC=`0x08007964`，VTOR=`0x08004100`。从板上 `0x08004000` 回读 40824 bytes，与 `D:\jieli_project\boot\Objects\stm32_app_v6.bin` 的 SHA256 完全一致。
+
+## 14. 2026-09-08 DHT11/OLED 偶发现场与调试边界
+
+- 曾出现“拔掉 DHT11 未看到 err、插回后一度不随手部刺激变化”；随后恢复为拔掉显示 err、插回正常，当前无法稳定复现。
+- `dht11_ok=0` 只证明最近一帧失败，不证明 OLED 已完成可见刷新。OLED 任务周期为 1000 ms，错误文字写在 page 4/5；旧温湿度保留在 page 0~3，不会因失败自动清零。
+- 一次运行现场中，RAM 湿度曾依次读到 42、40、48、58、64、68、70，温度从 27 到 28，OLED 缓存也随周期更新。这只证明该次现场数据链正常，不能反推此前偶发现场。
+- 为连续观察曾执行 9 次 `halt -> mem -> go -> 等待 1.25 秒`。反复暂停会扰动 MCU 与 DHT11 的真实时序；问题恰在调试后恢复，因此这组数据不是无扰动证据，不能据此锁定唯一根因。
+- 当前可能因素仍包括接触、传感器临时状态、原 1 秒临界采样或多因素组合。采样间隔改成 3 秒是规范性修正，尚未通过长时间 A/B 实验证明为此前偶发问题的唯一根因。
+- 下次复现时，在拔插、复位或连续 halt/go 前先保存屏幕、串口 `Dht11 Wait ack timeout`、PB9 波形、状态机阶段和任务时间戳。I2C 函数返回 true 只代表软件观察到事务成功，不等价于肉眼已经看到像素变化。
+
+## 15. 单独烧录 App 会擦除 OTA 包头
+
+- 2026-09-08 单独通过 Keil 烧入从 `0x08004100` 链接的 App 后，Boot 停在救援循环。J-Link 读到 `0x08004000` 包头全为 `0xFFFFFFFF`，不是只有 payload CRC 不匹配。
+- STM32F103C8 Flash 擦除单位是 1KB。包头 `0x08004000` 和 App 起点 `0x08004100` 同处 `0x08004000~0x080043FF` 页；烧 App 时擦整页会连带删除包头。
+- Boot 因 magic/header 校验失败而拒绝跳转属于正确保护。当前布局下每次单独下载 App 后，都应重新发送完整带 256 字节包头的升级包，或以后单独设计不破坏同页头部的开发下载流程。
+
+## 16. ESP32-C3 硬件与固件基线（2026-09-10）
+
+- 用户当前使用合宙 `CORE-ESP32-C3` 开发板；实物照片为带 Type-C、板载 USB 转串口和 `BOOT`/`RST` 按键的经典版外形。
+- 当前烧录的是乐鑫官方 ESP-AT 固件，不是用户自编译 ESP-IDF/LuatOS 固件。2026-09-10 已通过 `AT+GMR` 确认：AT `v4.1.1.0`（ESP32-C3，源码标识 `ba4dd0e`），SDK `v5.4.1-643-g8ad0d3d8f2-dirty`，Bin `v4.1.1.0(MINI-1)`，编译时间 2025-08-01。后续定制优先基于 ESP-AT `v4.1.1.0` 发布分支，不能直接跳到 master 后假设现有 AT 行为完全一致。
+- 本次 `AT+GMR` 前出现过一次 `busy p...`，随后版本信息完整返回并以 `OK` 结束；版本结果有效，但也再次说明 App/调试端必须等待上一条 AT 命令结束后再发下一条。
+- 用户提供的硬件资料入口：`https://wiki.luatos.com/chips/esp32c3/index.html`。
+- 用户提供的开发板操作视频：`https://www.bilibili.com/opus/1014689047381016585`。
+- 官方板卡资料给出的默认资源：外置 4MB SPI Flash、2 路 UART；UART0 是下载口。经典版高速烧录需要正确安装 CH343 驱动。
+- 板卡资料中的 UART0 为 GPIO21(TX)/GPIO20(RX)，UART1 可映射为 GPIO0(TX)/GPIO1(RX)；但当前 PCB 实际连接 STM32 的 C3 引脚尚未用原理图或连通性测量确认，后续不得只凭照片猜测。
+- C3 阶段应以“保留现有官方 ESP-AT 的 Wi-Fi/MQTT/HTTP 能力并增加 STMOTA 能力”为目标；不能直接替换成只实现 OTA 的普通固件而破坏 App 现有 AT 业务。
+
+## 17. ESP-AT 本地源码与基线编译（2026-09-10）
+
+- ESP-AT 工程固定放在 `D:\jieli_project\esp-at-c3-stmota`，精确检出标签 `v4.1.1.0`，提交 `7c092f9aee793d6dbfae31e7585637baa14fb4ce`；该提交与板上 `AT+GMR` 的编译标识 `7c092f9a` 一致。
+- 配套 ESP-IDF 为 `v5.4.1-643-g8ad0d3d8f2`，提交 `8ad0d3d8f2faab752635bee36070313c47c07a13`，也与板上 `AT+GMR` 一致。
+- 已创建本地开发分支 `stmota-v4.1.1.0`。模块配置为 `ESP32C3 / MINI-1 / 4MB / Wi-Fi + BLE / OTA / TX GPIO7 / RX GPIO6 / 非静默`。
+- Windows 下应使用 `C:\Users\dbh\.espressif\python_env\idf5.4_py3.12_env\Scripts\python.exe build.py build`；ESP-AT 的 `requirements.txt` 已安装进该虚拟环境。
+- 零源码修改的官方基线已成功完成 1317 个目标的全量编译。`build\factory\factory_MINI-1.bin` 为 4,194,304 bytes，SHA256=`342ED0497A62B6A527945C9F591854CEEC23E4C18C24D955211FFF7B760A9102`；`build\esp-at.bin` 为 1,797,920 bytes。
+- 基线构建完成时尚未烧入 C3；随后已按下一条记录完成首次烧写。
+- 2026-09-10 已确认 Type-C 下载口为 `COM6`，芯片为 ESP32-C3 revision v0.4；已将上述 4MB 官方基线完整写入地址 `0x0`，esptool 写后哈希校验通过并自动复位。Type-C 下载口在应用启动后没有返回 `AT+GMR`；MINI-1 的 AT 数据口仍是 GPIO7(TX)/GPIO6(RX)，验证 AT 时需接回独立串口线，STM32 暂不连接。
+- 用户随后通过独立 AT 串口真机验证成功：`AT` 返回 `OK`；`AT+GMR` 返回 AT `v4.1.1.0(ba4dd0e)`、SDK `v5.4.1-643-g8ad0d3d8f2-dirty`、Bin `v4.1.1.0(MINI-1)`，新编译时间为 `2026-09-10 11:08:34`。这证明刚生成并烧入的本地官方基线能够正常启动和响应 AT。两条命令前仍出现 `busy p...`，但随后完整返回并以 `OK` 结束。
+- ESP-AT 分支提交 `6610775` 新增独立 `components/stmota` 组件和 `AT+STMOTAINFO?`。当前无缓存固件时输出 `+STMOTAINFO:0`，再由 ESP-AT 框架输出 `OK`；test/setup/execute 形式未注册回调，应返回 `ERROR`。增量构建成功，map 已确认注册函数和查询回调进入最终 ELF，`esp-at.bin` 为 1,798,080 bytes。
+- 上述 STMOTA INFO 固件已通过 COM6 完整写入 4MB Flash，esptool 写后哈希校验通过并自动复位。尚待用户通过独立 AT 串口验证正常查询与错误命令形式；本阶段 STM32 不连接。
+- 2026-09-10 21:04 用户完成 STMOTA INFO 真机验收：`AT` 与 `AT+GMR` 正常；`AT+STMOTAINFO?` 返回 `+STMOTAINFO:0` 后 `OK`；`AT+STMOTAINFO`、`AT+STMOTAINFO=1`、`AT+STMOTAINFO=?` 均返回 `ERROR`。第一阶段全部通过。该镜像的 GMR 编译标识为 `0752881`，因为构建发生在实现提交 `6610775` 之前；源码已参与构建，不代表实现缺失，下一次构建会刷新标识。
+
+## 18. ESP32-C3 固件缓存上传与读回实机验证（2026-09-10）
+
+- ESP-AT 自定义分区现为：`stmota` 位于 `0x47000~0x53FFF`、大小 52KB；其中前 48KB 保存完整 STM32 升级包，最后 4KB 保存有效性元数据。FATFS 改为 `0x54000~0x5FFFF`、大小 48KB。生成的 `at_customize.bin` 已用 ESP-IDF 分区工具反解析核对，无重叠。
+- 新增 `AT+STMOTABEGIN=<total_size>`、`AT+STMOTAWRITE=<offset>,<length>,<CRC16>`、`AT+STMOTACOMMIT`、`AT+STMOTAREAD=<id>,<offset>,<length>`。BEGIN 先使旧缓存失效并擦除缓存区；WRITE 每块最多 256 字节，支持相同块幂等重发，内容冲突则使事务失败；COMMIT 校验包头、目标、长度及 CRC 后才写有效元数据。
+- ESP-AT 工程已全量编译成功，`esp-at.bin` 为 `0x1B7E50` 字节，应用分区尚余 `0x181B0` 字节；实现提交为 `db125b2`（`feat: cache STM32 OTA images over AT`）。完整 4MB 工厂镜像已通过 COM6 写入 ESP32-C3 revision v0.4，写后 Hash 校验通过。
+- PC 上传入口为 `D:\jieli_project\boot\stmota_upload.py`，默认使用 COM4，并复用 `upgrade_send.py` 中固定的 `BIN_PATH`、`VERSION` 和波特率配置。当前固定 payload 为 `D:\jieli_project\bootloader_ac6_test\Objects\app_payload.bin`。
+- 2026-09-10 实机上传版本 10：payload 41,272 字节，打包后 41,528 字节，payload CRC32=`0x511144CC`。BEGIN、163 个 256 字节以内的 WRITE 块、COMMIT、INFO 校验以及全包 READ 回读逐字节比较全部通过。
+- 本阶段只验证了 PC→ESP 缓存链路，未连接 STM32，也未验证 ESP→STM32 Boot 的真实拉取升级。下一步应连接 C3 GPIO7(TX)/GPIO6(RX) 与 STM32 OTA 串口（交叉 TX/RX、共地），再用 App OTA 短按复位触发 Boot 拉取缓存固件。
+- **上述"下一步"已于 2026-09-11 完成，整条 PC→ESP→STM32 OTA 真机通过，见下一节 §19。本行保留为 09-10 的阶段记录，不代表当前状态。**（另：实际走的是 USART2/PA2-PA3，不是本行当时推测的 GPIO 接法。）
+
+## 19. PC→ESP→STM32 完整 OTA 真机通过（2026-09-11）
+
+- 原理图确认板载 ESP 通道不是 USART1：STM32 `PA2/USART2_TX -> ESP IO6/RX`，`PA3/USART2_RX <- ESP IO7/TX`。USART1 的 PA9/PA10 继续仅用于电脑 COM4 本地救援。此前把 C3 通道临时留在 USART1 会读到浮空乱码，无法解析 INFO。
+- Boot 已将 `c3_transport_usart` 正式改为 USART2、PA2/PA3、115200；同时允许有限跳过 ESP-AT 非静默模式产生的 AT 命令回显、空行和 `busy p...`，业务字段、二进制长度、CRC16 与结尾 `OK` 仍严格校验。
+- ESP 缓存重新上传版本 11：总长 41,528 字节，payload 41,272 字节，payload CRC32=`0x511144CC`。STM32 真机事务页随后依次写入 WRITING、VERIFYING、VALID，三条记录的版本、总长和 CRC 均一致。
+- 升级完成后请求页 `0x08003C00` 已恢复 `0xFFFFFFFF`；App 包头为版本 11、payload 长度 `0xA138`、CRC `0x511144CC`；VTOR=`0x08004100`，PC=`0x08009DFA`，确认已在 App 中运行。
+- 临时 INFO 返回码和原始行 RAM 诊断量已删除。最终 Boot 重新编译为 Code=8342、RO-data=278、RW-data=100、ZI-data=2660，0 error、0 warning；最终 bin 已用 J-Link 写入 Boot 区并 Verify 成功，复位后仍正常跳版本 11 App。
