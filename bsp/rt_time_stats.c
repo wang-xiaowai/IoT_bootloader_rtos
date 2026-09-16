@@ -132,7 +132,14 @@ void dump_cpu_usage(void)
 
 	/*
 	 * total 的单位是微秒。小于 100 时下面那句 total/=100 会算出 0，
-	 * 循环里再拿它当除数就是除零，Cortex-M3 上直接 HardFault。
+	 * 循环里再拿它当除数就是除零。
+	 *
+	 * 注意失败模式：C 里除零是未定义行为，但 ARMv7-M 的 UDIV 在
+	 * CCR.DIV_0_TRP=0 时只是返回 0，不产生任何异常。本工程从没写过
+	 * CCR（core_cm3.h 只定义了 SCB_CCR_DIV_0_TRP_Msk，没人用它），
+	 * 所以这里**不会** HardFault —— 症状是打出一片 0% 的鬼数。
+	 * 更坏：不崩就没有现场，比崩了难查。
+	 *
 	 * 官方示例没有这个保护，照抄会埋雷（开机头 100 us 内按键就会踩到）。
 	 *
 	 * 另外 n == 0 时 total 根本没被写过（uxTaskGetSystemState 只在
