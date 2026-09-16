@@ -9,17 +9,18 @@
 #include "watch_dog.h"
 
 /*
- * 阶段 B 的入口：只验证 FreeRTOS 能不能正常起来。
+ * RTOS 版入口：初始化外设 -> 建 7 个任务 -> 把控制权交给调度器。
  *
- * 这一阶段故意不初始化任何外设（除了灯），也不跑任何业务任务。
- * 理由是把变量隔离开：如果 LED 周期不准、或者调度器根本起不来，
- * 那问题一定出在 FreeRTOS 接入本身（时钟、中断向量、优先级分组），
- * 不会和 ESP / DHT11 / 屏幕 / OTA 的代码纠缠在一起。
+ * 任务函数体仍然放在 app/mloop.c，和裸机版逐字相同；这里只包一层
+ * for(;;) { g_tasks[i].func(); vTaskDelayUntil(...); } 的循环。
+ * 这样两个版本的可观察差异只来自调度机制，不来自业务代码 ——
+ * 对比要成立就靠这一点。
  *
- * 阶段 C 会把主循环搬回来：mloop_init() 初始化外设 -> 建 5 个任务 ->
- * vTaskStartScheduler()。要退回阶段 A 的行为，把 main() 换成：
- *
- *     int main() { mloop_init(); while(1) { main_loop(); } }
+ * 这里没有"退回裸机主循环"的开关。裸机那句 while(1){ main_loop(); }
+ * 依赖 System/scheduler.c，而它现在用 xTaskGetTickCount() 判断到期；
+ * 不启动调度器时 tick 恒为 0（tasks.c 里 xTickCount 初值就是 0，
+ * 只有 SysTick 会推进它），主循环会一个任务都不跑，表现为板子完全没反应。
+ * 要对照裸机行为，直接开 D:\jieli_project\bootloader_ac6_test。
  */
 static TaskHandle_t g_task_handles[7];
 

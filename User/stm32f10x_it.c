@@ -120,12 +120,12 @@ void DebugMon_Handler(void)
 }
 
 /*
- * Phase B stopgap. bsp/esp_at.c and System/scheduler.c still reference
- * g_sys_tick and both are still compiled at this stage, so the symbol must
- * exist or the link fails. Nothing increments it now that SysTick belongs to
- * the kernel - harmless here, because phase B runs nothing but the blink test.
- * Phase C replaces every reference with xTaskGetTickCount() and this
- * definition disappears.
+ * g_sys_tick used to live here, a 1 ms software tick incremented by
+ * SysTick_Handler. Both are gone: SysTick belongs to the kernel now, and
+ * every former reader was switched over to xTaskGetTickCount() - bsp/esp_at.c
+ * for its AT timeouts, System/scheduler.c for its due-time test. Nothing
+ * defines or references g_sys_tick any more; grep it and you only find
+ * comments like this one.
  */
 
 /******************************************************************************/

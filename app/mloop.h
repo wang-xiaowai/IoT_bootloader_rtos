@@ -4,7 +4,6 @@
 #include "scheduler.h"
 
 void mloop_init(void);
-void main_loop(void);
 void dump_stack_watermark(void);
 extern task_t g_tasks[];
 

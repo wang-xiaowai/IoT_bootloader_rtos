@@ -16,8 +16,6 @@
 #include "weather_icons.h"
 #include "rt_time_stats.h"
 
-#define TASK_COUNT sizeof(g_tasks)/sizeof(g_tasks[0])
-
 float temp,humi;
 bool  dht11_ok=false;
 
@@ -622,7 +620,10 @@ void mloop_init(void)
 	board_init();
 }
 
-void main_loop(void)
-{
-	scheduler_run(g_tasks,TASK_COUNT);
-}
+/*
+ * 这里原来有 main_loop()，调用 System/scheduler.c 的 scheduler_run()，
+ * 是裸机版的主循环入口。RTOS 版把它去掉了：scheduler_run() 现在用
+ * xTaskGetTickCount() 判断到期，不启动调度器时 tick 恒为 0，留着它也
+ * 只是让人以为能当退路。任务表和周期仍以 g_tasks[] 的形式保留，由
+ * User/main.c 里的包装循环按同样的 interval 驱动。
+ */

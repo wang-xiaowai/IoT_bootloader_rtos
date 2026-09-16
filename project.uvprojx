@@ -765,11 +765,6 @@
               <FilePath>.\System\Delay.h</FilePath>
             </File>
             <File>
-              <FileName>scheduler.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>.\System\scheduler.c</FilePath>
-            </File>
-            <File>
               <FileName>scheduler.h</FileName>
               <FileType>5</FileType>
               <FilePath>.\System\scheduler.h</FilePath>
@@ -1701,11 +1696,6 @@
               <FileName>Delay.h</FileName>
               <FileType>5</FileType>
               <FilePath>.\System\Delay.h</FilePath>
-            </File>
-            <File>
-              <FileName>scheduler.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>.\System\scheduler.c</FilePath>
             </File>
             <File>
               <FileName>scheduler.h</FileName>
