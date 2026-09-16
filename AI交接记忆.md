@@ -1,12 +1,25 @@
-# bootloader_ac6_test AI 交接记忆
+# bootloader_rtos AI 交接记忆（FreeRTOS 移植版）
 
-> 更新时间：2026-09-11（章节按时间顺序追加，越靠后越新；最新状态见文末）
+> 更新时间：2026-09-16（章节按时间顺序追加，越靠后越新；最新状态见文末）
 > 本文件是后续 AI 接手项目时的首要上下文。事实以当前源码、当前 Keil Target 和最新构建产物为准；历史讨论不等于已经实现。
 > 阅读时注意：前文结论可能已被后文推翻，凡两处冲突一律以后文为准。每个阶段只记录"当时的边界"，不等于当前边界。
 
+> **⚠️ 工程归属（2026-09-16 补）**
+> 本目录 `D:\jieli_project\bootloader_rtos` 是从裸机版 `D:\jieli_project\bootloader_ac6_test`
+> 复制并移植到 FreeRTOS 的**学习工程**。本文件绝大部分内容继承自裸机版，
+> **以下部分在 RTOS 版中已不适用，读到时要主动跳过**：
+> - **OTA**（第 13 节及后续）：移植时已整体移除（`bsp/ota_request.c/h` 及全部调用点）
+> - **协作式调度**：`System/scheduler.c` 与 `g_sys_tick` 已弃用，改用 FreeRTOS 任务与
+>   `xTaskGetTickCount()`；凡讲"任务表顺序""调度器不补跑错过的周期"的段落都不适用
+> - **第 2 节第 44、46 条的构建数据与栈占用**：属于裸机版工程，RTOS 版需重新测量
+> - **PB12 的 AT 测量标记**：原来由 `scheduler_run()` 在任务返回后复位，该机制已不存在
+>
+> RTOS 版自身的状态请看文末追加的章节，以及 `README.md` 的"任务划分""RTOS 配置"两节。
+
 ## 1. 用户要求与工作方式
 
-- 今后唯一默认开发目录：`D:\jieli_project\bootloader_ac6_test`。
+- 当前默认开发目录：`D:\jieli_project\bootloader_rtos`（FreeRTOS 移植版，即本文件所在目录）。
+- 裸机原版在 `D:\jieli_project\bootloader_ac6_test`，仅作对照，不再默认修改。
 - 不再默认修改旧目录 `D:\jieli_project\bootloader`；需要对照旧工程时只能读取，除非用户明确要求修改。
 - 修改代码前先读取当前文件和相关源码，不能按旧会话记忆猜测。
 - 方案或代码要带必要的中文注释，注释重点解释“为什么这样做”，避免逐行翻译代码。
@@ -14,12 +27,15 @@
 - 诊断静态链接、符号、段、大小、地址归属时使用 `debug-map-first`；程序卡死/HardFault 时使用 `crash-scene-analysis`；阶段学习总结使用 `learning-summary`。
 - 学习总结必须保留方案演进过程：写清初始需求和方案、当时为何合理、后来暴露的具体缺陷、新方案改变了什么、对应解决了什么以及当前边界。不要把历史改写成“一开始就用了最终高级方案”。
 - 源码含 Wi-Fi、MQTT、天气 API 等敏感配置。任何交接、日志整理和回复都不得复制或回显这些值。
+- RTOS 版已把这些凭据抽到 `bsp/secrets.h`：该文件由 `.gitignore` 排除、不入库，模板见 `bsp/secrets.h.example`。
+  首次编译前需 `cp bsp/secrets.h.example bsp/secrets.h` 并填入本机值；**提交前必须用 `git status` 确认它没进暂存区**。
 
 ## 2. 当前工程与工具链基线
 
-- Git 仓库：是。
-- 当前分支：`main`。
-- 本次核对时提交：`0edb5ba`。
+- Git 仓库：是。远程 `git@github.com:wang-xiaowai/IoT_bootloader_rtos.git`（Private）。
+- 当前分支：`main`。首个提交 `90bb86d`（初始导入；`FreeRTOS-Kernel/` 源码随仓库提交，未登记为 submodule）。
+- 远程连通方式：**SSH over 22 端口**。本机校园网封 `github.com:443`，导致 `gh auth login` 走到最后一步也无法完成（授权页在浏览器显示成功，但 gh 要 POST 的回调域名不通，凭据写不进去）。
+- 【提交习惯】完成一个功能/修掉一个 bug 就提交一次，message 写清做了什么。提交前先 `git status` 确认 `bsp/secrets.h` 未被暂存。
 - 工作区已有多项用户修改和未跟踪设计文档；这些不是可随意清理的临时文件。不要执行 `git reset --hard`、`git checkout --` 或覆盖无关修改。
 - Keil 工程：`project.uvprojx`。
 - 当前主要 Target：`Target_AC6`。
@@ -266,9 +282,10 @@ if ((g_sys_tick - last_tick) >= interval) {
 ## 12. 新会话建议开场
 
 ```text
-请先读取 D:\jieli_project\bootloader_ac6_test\AI交接记忆.md，
+请先读取 D:\jieli_project\bootloader_rtos\AI交接记忆.md，
 再读取当前 git status、相关源码、最新 build log/map。
-开发只在 D:\jieli_project\bootloader_ac6_test 进行。
+开发只在 D:\jieli_project\bootloader_rtos 进行；
+裸机原版在 D:\jieli_project\bootloader_ac6_test，仅作对照，不再默认修改。
 请区分“已经落地并编译通过”“用户硬件实测”“仅设计未验证”，
 不要回显源码中的任何账号、密码、Token、服务器或 API 密钥。
 ```
