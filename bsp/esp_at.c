@@ -18,13 +18,12 @@ typedef enum {
 //espAT消息响应类型
 typedef enum{
 	AT_ACK_OK,
-	AT_ACK_ERROR,
 	AT_ACK_TIME,						//时间查询
 	AT_ACK_CLOUD,						//天气信息查询
 	AT_ACK_WIFI_STATE,			//用于查询wifi连接状态
 	AT_ACK_PROMPT,					//等待长数据输入提示符 >
 	AT_ACK_MQTT_CONNECT,		//确认MQTT已经连接
-	AT_ACK_OK_OR_ERROR,			//清理旧MQTT会话：已清理或本来就无会话都可继续
+	AT_ACK_OK_OR_ERR,
 }at_ack_t;
 
 //启动流程，一次性命令,具体发一行命令所需参数：命令，超时时间，响应
@@ -49,7 +48,7 @@ static const boot_command_t g_flow[]={
   {"AT+CWJAP=\"" SECRET_WIFI_SSID "\",\"" SECRET_WIFI_PASS "\"\r\n",  8000, AT_ACK_OK },		//连接wifi
 	
 	{"AT+CIPSNTPCFG=1,8,\"ntp1.aliyun.com\",\"cn.ntp.org.cn\",\"pool.ntp.org\"\r\n", 3000, AT_ACK_OK },		//配置时区
-	{"AT+MQTTCLEAN=0\r\n",                        2000, AT_ACK_OK_OR_ERROR},	//清理ESP未断电时残留的MQTT会话
+	{"AT+MQTTCLEAN=0\r\n",                        2000, AT_ACK_OK_OR_ERR},	//清理ESP未断电时残留的MQTT会话
 	{"AT+MQTTUSERCFG=0,1,\"" SECRET_ONENET_DEVICE "\",\"" SECRET_ONENET_PRODUCT "\",\"\",0,0,\"\"\r\n",
 																				  5000,  AT_ACK_OK},
 	{"AT+MQTTLONGPASSWORD=0,120\r\n",  					5000,  AT_ACK_PROMPT},
@@ -71,7 +70,6 @@ typedef enum{
 #define PERIODIC_MQTT_REPORT_INDEX  1U
 
 /* 启动表中 MQTT 配置段的下标，完整兜底恢复时直接复用原命令和超时时间。 */
-#define BOOT_STEP_WIFI_JOIN         3U
 #define BOOT_STEP_MQTT_CLEAN        5U
 #define BOOT_STEP_MQTT_SUBSCRIBE   10U
 
@@ -479,19 +477,17 @@ static bool esp_at_parse_at_ack(at_ack_t ack)
 		rx_flag=0;				//丢弃长密码命令在">"之前返回的普通OK
 		return true;
 	}
-	/* MQTTCLEAN在没有旧会话时可能返回ERROR，该响应也表示可以继续配置。 */
-	if(ack==AT_ACK_OK_OR_ERROR && rx_err_flag)
+	if(ack==AT_ACK_OK_OR_ERR && rx_err_flag)
 	{
 		rx_err_flag=0;
 		return true;
 	}
-
 	if(!rx_flag)return false;
 	rx_flag=0;
 	switch(ack)
 	{
 		case AT_ACK_OK: 							return strstr((const char*)rxbuf,"OK\r\n")!=NULL;
-		case AT_ACK_ERROR : 					return strstr((const char*)rxbuf,"ERROR\r\n")!=NULL;
+		case AT_ACK_OK_OR_ERR:   			return strstr((const char*)rxbuf,"OK\r\n")!=NULL;
 		case AT_ACK_TIME:							
 		{
 			esp_time_t tmp;
@@ -515,7 +511,6 @@ static bool esp_at_parse_at_ack(at_ack_t ack)
 		case AT_ACK_WIFI_STATE:				return esp_at_parse_wifi_state();
 		case AT_ACK_MQTT_CONNECT:			return strstr((const char*)rxbuf,"+MQTTCONNECTED:0")!=NULL
 																	&& strstr((const char*)rxbuf,"OK\r\n")!=NULL;
-		case AT_ACK_OK_OR_ERROR:			return strstr((const char*)rxbuf,"OK\r\n")!=NULL;
 		default:      								return false;
 	}
 }
@@ -770,7 +765,6 @@ static void run_boot_flow(void)
 				if(esp_at_parse_at_ack(g_flow[g_step].ack))				//等响应
 				{
 					usart_print("[boot]at ack:esp ack ok\n");
-					if(g_step==BOOT_STEP_WIFI_JOIN){g_wifi_sate=WIFI_STATE_CONNECTED;}
 					g_state=AT_SEND;
 					g_step++;
 				}else if((xTaskGetTickCount()-g_wait_start)>=g_flow[g_step].timeout_ms)		//超时
