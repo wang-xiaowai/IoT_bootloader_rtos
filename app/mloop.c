@@ -326,9 +326,11 @@ static void key_task(void)
 
 		/*
 		 * RTOS 版不再写升级请求页。这个按键保留下来改作调试触发，
-		 * 阶段 C/D 之后接上任务状态或 CPU 占用率的打印。
+		 * 现在打印各任务剩余栈（uxTaskGetStackHighWaterMark）。
+		 * CPU 占用率待阶段 D 打开 configGENERATE_RUN_TIME_STATS 后再接。
 		 */
-		usart_print("[key] ota debug key\n");
+		usart_print("[key] dump stack watermark\n");
+		dump_stack_watermark();
 	}
 }
 

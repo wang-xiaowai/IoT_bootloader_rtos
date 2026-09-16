@@ -21,7 +21,9 @@
  *
  *     int main() { mloop_init(); while(1) { main_loop(); } }
  */
- static volatile uint32_t g_hb_led;
+static TaskHandle_t g_task_handles[7];
+
+static volatile uint32_t g_hb_led;
  static volatile uint32_t g_hb_key;
  static volatile uint32_t g_hb_dht11;
  static volatile uint32_t g_hb_oled;
@@ -192,19 +194,31 @@ static void moniter_task(void *param)
 
 static void task_creat(void)
 {
-	/* 128 words = 512 B。阶段 C 用 uxTaskGetStackHighWaterMark() 收。 */
-	if(xTaskCreate(led_task, "led_task", 128, 0, 1, 0) != pdPASS   ||
-		 xTaskCreate(key_task, "key_task", 128, 0, 2, 0) != pdPASS   ||
-		 xTaskCreate(dht11_task, "dht11_task", 128, 0, 5, 0) != pdPASS ||
-		 xTaskCreate(oled_task, "oled_task", 128, 0, 3, 0) != pdPASS  ||
-		 xTaskCreate(st7789_task, "st7789_task", 128, 0, 3, 0) != pdPASS ||
-		 xTaskCreate(AT_task, "AT_task", 128, 0, 4, 0) != pdPASS   ||
-		 xTaskCreate(moniter_task, "dog_task", 128, 0, 0, 0) != pdPASS)
+	/* 栈按实测水位线分配，公式 max(峰值*1.3, 峰值+32)。实测表见 AI交接记忆.md。 */
+	if(xTaskCreate(led_task, "led_task", 64, 0, 1, &g_task_handles[0]) != pdPASS   ||
+		 xTaskCreate(key_task, "key_task", 96, 0, 2, &g_task_handles[1]) != pdPASS   ||
+		 xTaskCreate(dht11_task, "dht11_task", 128, 0, 5, &g_task_handles[2]) != pdPASS ||
+		 xTaskCreate(oled_task, "oled_task", 96, 0, 3, &g_task_handles[3]) != pdPASS  ||
+		 xTaskCreate(st7789_task, "st7789_task", 128, 0, 3, &g_task_handles[4]) != pdPASS ||
+		 xTaskCreate(AT_task, "AT_task", 160, 0, 4, &g_task_handles[5]) != pdPASS   ||
+		 xTaskCreate(moniter_task, "dog_task", 96, 0, 0, &g_task_handles[6]) != pdPASS)
 	{
 		/* 堆不够：vApplicationMallocFailedHook() 会先撞上并停住。 */
 		for( ;; )
 		{
 		}
+	}
+}
+
+/* 按键触发，打印各任务历史最小剩余栈（单位：word）。 */
+void dump_stack_watermark(void)
+{
+	for(uint16_t i=0;i<7;i++)
+	{
+		uint32_t water = uxTaskGetStackHighWaterMark(g_task_handles[i]);
+		static char buf[32];
+		sprintf(buf, "%s:%u\n", pcTaskGetName(g_task_handles[i]), (unsigned)water);
+		usart_print(buf);
 	}
 }
 
