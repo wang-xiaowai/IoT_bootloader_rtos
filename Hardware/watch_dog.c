@@ -57,7 +57,11 @@ void watch_dog_init(void)
 
     // 6. 装载新计数值
     IWDG->KR = 0xAAAA;
-		usart_print("system reset\n");
+		if(RCC_GetFlagStatus(RCC_FLAG_IWDGRST) != RESET)
+		{
+				usart_print("[wd] reset by iwdg\n");
+		}
+		RCC_ClearFlag();
 }
 
 void watch_dog_feed(void)

@@ -46,7 +46,7 @@ volatile uint32_t g_bug_count=0;
 volatile uint32_t g_first_tick=0;
 volatile uint32_t g_bug_last_event=0;
 
-//超时保护函数，不要用死循环，增加调试问题
+//超时保护函数，不要用死循环，增加调试问题，等的是"离开 ack 电平"
 static bool dht11_wait_ack(uint8_t ack,uint32_t timeout_us)
 {
 	uint32_t start = DWT_Tick_Get();

@@ -24,11 +24,11 @@
 static TaskHandle_t g_task_handles[7];
 
 static volatile uint32_t g_hb_led;
- static volatile uint32_t g_hb_key;
- static volatile uint32_t g_hb_dht11;
- static volatile uint32_t g_hb_oled;
- static volatile uint32_t g_hb_st7789;
- static volatile uint32_t g_hb_At;
+static volatile uint32_t g_hb_key;
+static volatile uint32_t g_hb_dht11;
+static volatile uint32_t g_hb_oled;
+static volatile uint32_t g_hb_st7789;
+static volatile uint32_t g_hb_At;
 
 static void led_task(void *param)
 {
