@@ -810,6 +810,16 @@
               <FilePath>.\bsp\esp_at.h</FilePath>
             </File>
             <File>
+              <FileName>rt_time_stats.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\bsp\rt_time_stats.c</FilePath>
+            </File>
+            <File>
+              <FileName>rt_time_stats.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>.\bsp\rt_time_stats.h</FilePath>
+            </File>
+            <File>
               <FileName>secrets.h</FileName>
               <FileType>5</FileType>
               <FilePath>.\bsp\secrets.h</FilePath>
@@ -1736,6 +1746,16 @@
               <FileName>esp_at.h</FileName>
               <FileType>5</FileType>
               <FilePath>.\bsp\esp_at.h</FilePath>
+            </File>
+            <File>
+              <FileName>rt_time_stats.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\bsp\rt_time_stats.c</FilePath>
+            </File>
+            <File>
+              <FileName>rt_time_stats.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>.\bsp\rt_time_stats.h</FilePath>
             </File>
             <File>
               <FileName>secrets.h</FileName>

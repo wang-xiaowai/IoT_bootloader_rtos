@@ -14,6 +14,7 @@
 #include "font_cn_16x16.h"
 #include "image.h"
 #include "weather_icons.h"
+#include "rt_time_stats.h"
 
 #define TASK_COUNT sizeof(g_tasks)/sizeof(g_tasks[0])
 
@@ -326,11 +327,16 @@ static void key_task(void)
 
 		/*
 		 * RTOS 版不再写升级请求页。这个按键保留下来改作调试触发，
-		 * 现在打印各任务剩余栈（uxTaskGetStackHighWaterMark）。
-		 * CPU 占用率待阶段 D 打开 configGENERATE_RUN_TIME_STATS 后再接。
+		 * 打印各任务剩余栈（uxTaskGetStackHighWaterMark）和 CPU 占用率
+		 * （uxTaskGetSystemState，时基是 TIM2）。
+		 *
+		 * 先打栈再打占用率：占用率那几行要跑 sprintf，会自己占一点 CPU，
+		 * 放后面不会污染前面已经采到的栈水位。
 		 */
 		usart_print("[key] dump stack watermark\n");
 		dump_stack_watermark();
+		usart_print("[key] dump cpu usage\n");
+		dump_cpu_usage();
 	}
 }
 

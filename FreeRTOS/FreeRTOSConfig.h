@@ -70,9 +70,19 @@
 #define configUSE_MALLOC_FAILED_HOOK            1
 #define configUSE_APPLICATION_TASK_TAG          0
 #define configUSE_TRACE_FACILITY                1
-/* 阶段 D 打开它才能用 vTaskGetRunTimeStats()，需要一个额外定时器做时基，
- * TIM2 是空的。 */
-#define configGENERATE_RUN_TIME_STATS           0
+/* 阶段 D：打开它才能拿到各任务 CPU 占用率。需要一个额外定时器做时基，
+ * TIM2 是空的，实现在 bsp/rt_time_stats.c。
+ *
+ * 那两句 port...宏 由内核调用，时机是 vTaskStartScheduler() 里、
+ * 启动调度器前一刻 —— 这样计数器和调度器从同一个 0 开始。 */
+#define configGENERATE_RUN_TIME_STATS           1
+#define configRUN_TIME_COUNTER_TYPE             uint32_t
+
+#define portCONFIGURE_TIMER_FOR_RUN_TIME_STATS()  vRunTimeStatsTimerInit()
+#define portGET_RUN_TIME_COUNTER_VALUE()          vGetRunTimeCounter()
+
+extern void     vRunTimeStatsTimerInit(void);
+extern uint32_t vGetRunTimeCounter(void);
 
 /* ---------------------------------------------------------------------------
  * 中断优先级
