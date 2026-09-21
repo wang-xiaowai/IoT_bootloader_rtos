@@ -23,6 +23,9 @@
  * 要对照裸机行为，直接开 D:\jieli_project\bootloader_ac6_test。
  */
 static TaskHandle_t g_task_handles[7];
+static QueueHandle_t g_test_queue=NULL;
+static TaskHandle_t g_sender_handle;
+static TaskHandle_t g_receiver_handle;
 
 static volatile uint32_t g_hb_led;
 static volatile uint32_t g_hb_key;
@@ -193,15 +196,54 @@ static void moniter_task(void *param)
 	}
 }
 
+static void queue_send_task(void *param)
+{
+	static uint32_t value=0;
+	uint8_t i;
+
+	( void )param;
+
+	for( ;; )
+	{
+		for(i = 0; i < 4; i++)
+        {
+            value++;
+
+            xQueueSend(
+                g_test_queue,
+                &value,
+                portMAX_DELAY
+            );
+
+            /* 在这里设置断点，观察result和uxMessagesWaiting */
+        }
+		vTaskDelay(pdMS_TO_TICKS(1000));
+	}
+}
+static void queue_receive_task(void *param)
+{
+	static uint32_t value=0;
+
+	( void )param;
+
+	for( ;; )
+	{
+		if(xQueueReceive(g_test_queue,&value,portMAX_DELAY)==pdPASS)
+		{
+		}
+	}
+}
 static void task_creat(void)
 {
 	/* 栈按实测水位线分配，公式 max(峰值*1.3, 峰值+32)。实测表见 AI交接记忆.md。 */
 	if(xTaskCreate(led_task, "led_task", 64, 0, 1, &g_task_handles[0]) != pdPASS   ||
-		 xTaskCreate(key_task, "key_task", 96, 0, 2, &g_task_handles[1]) != pdPASS   ||
+		 xTaskCreate(key_task, "key_task", 96, 0, 4, &g_task_handles[1]) != pdPASS   ||
 		 xTaskCreate(dht11_task, "dht11_task", 128, 0, 5, &g_task_handles[2]) != pdPASS ||
 		 xTaskCreate(oled_task, "oled_task", 96, 0, 3, &g_task_handles[3]) != pdPASS  ||
 		 xTaskCreate(st7789_task, "st7789_task", 128, 0, 3, &g_task_handles[4]) != pdPASS ||
 		 xTaskCreate(AT_task, "AT_task", 160, 0, 4, &g_task_handles[5]) != pdPASS   ||
+		xTaskCreate(queue_send_task, "queue_send_task", 64, 0, 2, &g_sender_handle) != pdPASS   ||
+		xTaskCreate(queue_receive_task, "queue_receive_task", 64, 0, 1, &g_receiver_handle) != pdPASS   ||
 		 xTaskCreate(moniter_task, "dog_task", 96, 0, 0, &g_task_handles[6]) != pdPASS)
 	{
 		/* 堆不够：vApplicationMallocFailedHook() 会先撞上并停住。 */
@@ -228,8 +270,12 @@ int main()
 	board_lowlevel_init();
 	board_init();
 
+	g_test_queue=xQueueCreate(3,sizeof(uint32_t));
+	configASSERT(g_test_queue != NULL);
+	g_sensor_queue = xQueueCreate(1,sizeof(sensor_sample_t));
+
+	configASSERT(g_sensor_queue != NULL);
 	task_creat();
-	
 	vTaskStartScheduler();
 
 	/* 正常情况下永远不会走到这里：调度器只会在堆耗尽时返回。 */

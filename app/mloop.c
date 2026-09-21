@@ -1,6 +1,5 @@
 #include "mloop.h"
 #include "board.h"
-#include "scheduler.h"
 #include "key.h"
 #include "led.h"
 #include "Delay.h"
@@ -16,8 +15,7 @@
 #include "weather_icons.h"
 #include "rt_time_stats.h"
 
-float temp,humi;
-bool  dht11_ok=false;
+QueueHandle_t g_sensor_queue = NULL;
 
 #define DASH_TOP_BG       0x08A3U
 #define DASH_INDOOR_BG    0x612CU
@@ -340,17 +338,19 @@ static void key_task(void)
 
 static void dht11_task(void)
 {
-	bool result=dht11_read_frame(&temp,&humi);
+	sensor_sample_t sample={ 0 };
 
-	if(result)
+	sample.valid=dht11_read_frame(&sample.temperature,&sample.humidity);
+	sample.sample_tick = xTaskGetTickCount();
+
+	xQueueOverwrite(g_sensor_queue, &sample);
+	if(sample.valid!=pdFALSE)
 	{
-		dht11_ok=true;
 		/* 只把完整的新数据交给AT模块，真正发送仍由唯一AT状态机调度。 */
-		esp_at_mqtt_update_sensor(1U,(int16_t)temp,(uint16_t)humi);
+		esp_at_mqtt_update_sensor(1U,(int16_t)sample.temperature,(uint16_t)sample.humidity);
 	}
 	else
 	{
-		dht11_ok=false;
 		esp_at_mqtt_update_sensor(0U,0,0U);
 	}
 }
@@ -365,8 +365,23 @@ static void oled_task(void)
 	static uint8_t w_err_flag=0;			//持续读取err只需刷一次显示字符
 	static uint8_t last_key_user=0;
 	uint8_t user=key_user.display;
-	int temp_value=(int)temp;
-	unsigned int humi_value=(humi<0.0f) ? 0U:(unsigned int)humi;
+
+	sensor_sample_t sample = { 0 };
+	BaseType_t has_sample;
+
+	uint8_t sensor_valid;
+	int temp_value = 0;
+	unsigned int humi_value = 0U;
+
+	has_sample = xQueuePeek(g_sensor_queue,&sample,0);
+
+	sensor_valid = ((has_sample == pdPASS) &&(sample.valid != pdFALSE))?1U:0U;
+
+	if(sensor_valid)
+	{
+			temp_value = (int)sample.temperature;
+			humi_value = (sample.humidity < 0.0f)?0U:(unsigned int)sample.humidity;
+	}
 
 	/* OLED只显示整数，因此缓存最终显示值，避免小数变化却重复写相同字符。 */
 	if(temp_value<-99)temp_value=-99;
@@ -386,7 +401,7 @@ static void oled_task(void)
 ///* 模拟错误分支在已经丢失主机身份后仍生成 STOP */
 //	I2C_GenerateSTOP(I2C1, ENABLE);
 //	}
-	if(!dht11_ok)		//读取失败
+	if (!sensor_valid)
 	{
 		if(!w_err_flag)		//没写过错误信息
 		{
@@ -454,7 +469,7 @@ static void st7789_task(void)
 	static uint8_t layout_ready=0U;
 	static uint8_t last_wifi_connected=0xFFU;
 	static uint8_t last_time_valid=0xFFU;
-	static uint8_t last_dht11_ok=0xFFU;
+	static uint8_t last_sensor_valid = 0xFFU;
 	static uint16_t last_hour=0xFFFFU,last_minute=0xFFFFU;
 	static uint16_t last_year=0xFFFFU,last_day=0xFFFFU;
 	static uint8_t last_month=0xFFU;
@@ -464,10 +479,25 @@ static void st7789_task(void)
 	uint8_t wifi_connected=(g_wifi_sate==WIFI_STATE_CONNECTED) ? 1U:0U;
 	uint8_t month=dashboard_month_number(now.month);
 	uint8_t time_valid=(now.year!=0U && month!=0U) ? 1U:0U;
-	uint16_t temp_value=(temp<0.0f) ? 0U:(uint16_t)temp;
-	uint16_t humi_value=(humi<0.0f) ? 0U:(uint16_t)humi;
 	char text[16];
 	esp_cloud_t cloud;
+
+	sensor_sample_t sample = { 0 };
+	BaseType_t has_sample;
+
+	uint8_t sensor_valid;
+	uint16_t temp_value = 0U;
+	uint16_t humi_value = 0U;
+
+	has_sample = xQueuePeek(g_sensor_queue,&sample,0);
+
+	sensor_valid = ((has_sample == pdPASS)&&(sample.valid != pdFALSE))? 1U:0U;
+
+	if(sensor_valid)
+	{
+			temp_value = (sample.temperature < 0.0f)? 0U:(uint16_t)sample.temperature;
+			humi_value = (sample.humidity < 0.0f)? 0U:(uint16_t)sample.humidity;
+	}
 	/*ui分区，时间块，温湿度块，天气信息块*/
 	if(!layout_ready)
 	{
@@ -479,7 +509,7 @@ static void st7789_task(void)
 		layout_ready=1U;
 	}
 
-	/* 界面只显示小时和分钟；秒仍保存在now中。 */		//实测一次分钟变化刷屏耗时90ms
+  /* 界面只显示小时和分钟；秒仍保存在now中。 */
 	if(time_valid!=last_time_valid || now.hour!=last_hour || now.minute!=last_minute)
 	{
 		char clock_text[6];
@@ -542,13 +572,13 @@ static void st7789_task(void)
 		last_day=now.day;
 	}
 	/* 界面显示温湿度数据 */
-	if(dht11_ok!=last_dht11_ok || (dht11_ok && (temp_value!=last_temp_value || humi_value!=last_humi_value)))
+	if(sensor_valid!=last_sensor_valid || (sensor_valid && (temp_value!=last_temp_value || humi_value!=last_humi_value)))
 	{
 		uint8_t digits;
 		uint16_t x;
 		st7789_set_color(12U,222U,110U,253U,DASH_INDOOR_BG);
 		st7789_set_color(12U,270U,110U,301U,DASH_INDOOR_BG);
-		if(dht11_ok)
+		if(sensor_valid)
 		{
 			if(temp_value>999U)temp_value=999U;
 			if(humi_value>100U)humi_value=100U;
@@ -573,7 +603,7 @@ static void st7789_task(void)
 		}
 		last_temp_value=temp_value;
 		last_humi_value=humi_value;
-		last_dht11_ok=dht11_ok;
+		last_sensor_valid=sensor_valid;
 	}
 	/* 通过队列，拿到天气信息，保证原子性，界面显示天气信息。 */
 	if(esp_at_get_cloud(&cloud) && cloud.update_id!=last_weather_update)
