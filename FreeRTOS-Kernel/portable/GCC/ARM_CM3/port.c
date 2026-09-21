@@ -403,29 +403,29 @@ void xPortPendSVHandler( void )
 
     __asm volatile
     (
-        "	mrs r0, psp							\n"
+        "	mrs r0, psp							\n"		//r0 = PSP;
         "	isb									\n"
         "										\n"
         "	ldr	r3, pxCurrentTCBConst			\n"/* Get the location of the current TCB. */
-        "	ldr	r2, [r3]						\n"
+        "	ldr	r2, [r3]						\n"			//r3 = &pxCurrentTCB;r2 = pxCurrentTCB;
         "										\n"
-        "	stmdb r0!, {r4-r11}					\n"/* Save the remaining registers. */
-        "	str r0, [r2]						\n"/* Save the new top of stack into the first member of the TCB. */
+        "	stmdb r0!, {r4-r11}					\n"/* Save the remaining registers. */	//把R4-R11压入旧任务栈;r0 = 压栈后的新栈顶;
+        "	str r0, [r2]						\n"/* Save the new top of stack into the first member of the TCB. */		//旧TCB->pxTopOfStack = r0;
         "										\n"
         "	stmdb sp!, {r3, r14}				\n"
         "	mov r0, %0							\n"
         "	msr basepri, r0						\n"
-        "	bl vTaskSwitchContext				\n"
+        "	bl vTaskSwitchContext				\n"			//pxCurrentTCB = 调度器选出的新TCB;
         "	mov r0, #0							\n"
         "	msr basepri, r0						\n"
         "	ldmia sp!, {r3, r14}				\n"
         "										\n"/* Restore the context, including the critical nesting count. */
-        "	ldr r1, [r3]						\n"
-        "	ldr r0, [r1]						\n"/* The first item in pxCurrentTCB is the task top of stack. */
-        "	ldmia r0!, {r4-r11}					\n"/* Pop the registers. */
-        "	msr psp, r0							\n"
+        "	ldr r1, [r3]						\n"		//r1 = pxCurrentTCB;
+        "	ldr r0, [r1]						\n"/* The first item in pxCurrentTCB is the task top of stack. */		//r0 = 新TCB->pxTopOfStack;
+        "	ldmia r0!, {r4-r11}					\n"/* Pop the registers. */			//从新任务栈恢复R4-R11;
+        "	msr psp, r0							\n"			//PSP = 恢复后的新任务栈顶;
         "	isb									\n"
-        "	bx r14								\n"
+        "	bx r14								\n"			//触发异常返回，由硬件恢复新任务其余寄存器。
         "										\n"
         "	.align 4							\n"
         "pxCurrentTCBConst: .word pxCurrentTCB	\n"

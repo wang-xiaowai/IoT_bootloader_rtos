@@ -2774,7 +2774,7 @@ BaseType_t xTaskIncrementTick( void )
                     pxTCB = listGET_OWNER_OF_HEAD_ENTRY( pxDelayedTaskList ); /*lint !e9079 void * is used as this macro is used with timers and co-routines too.  Alignment is known to be fine as the type of the pointer stored and retrieved is the same. */
                     xItemValue = listGET_LIST_ITEM_VALUE( &( pxTCB->xStateListItem ) );
 
-                    if( xConstTickCount < xItemValue )
+                    if( xConstTickCount < xItemValue )//头部任务的唤醒时间还没到
                     {
                         /* It is not time to unblock this item yet, but the
                          * item value is the time at which the task at the head
@@ -2790,7 +2790,7 @@ BaseType_t xTaskIncrementTick( void )
                     }
 
                     /* It is time to remove the item from the Blocked state. */
-                    listREMOVE_ITEM( &( pxTCB->xStateListItem ) );
+                    listREMOVE_ITEM( &( pxTCB->xStateListItem ) );		//从延时链表删除;
 
                     /* Is the task waiting on an event also?  If so remove
                      * it from the event list. */
@@ -2805,7 +2805,7 @@ BaseType_t xTaskIncrementTick( void )
 
                     /* Place the unblocked task into the appropriate ready
                      * list. */
-                    prvAddTaskToReadyList( pxTCB );
+                    prvAddTaskToReadyList( pxTCB );			//加入Ready链表;
 
                     /* A task being unblocked cannot cause an immediate
                      * context switch if preemption is turned off. */
@@ -2819,7 +2819,7 @@ BaseType_t xTaskIncrementTick( void )
                          * processing time (which happens when both
                          * preemption and time slicing are on) is
                          * handled below.*/
-                        if( pxTCB->uxPriority > pxCurrentTCB->uxPriority )
+                        if( pxTCB->uxPriority > pxCurrentTCB->uxPriority )		//比较刚解除阻塞的任务优先级跟当前运行任务优先级
                         {
                             xSwitchRequired = pdTRUE;
                         }
@@ -2835,7 +2835,7 @@ BaseType_t xTaskIncrementTick( void )
 
         /* Tasks of equal priority to the currently running task will share
          * processing time (time slice) if preemption is on, and the application
-         * writer has not explicitly turned time slicing off. */
+         * writer has not explicitly turned time slicing off. 时间片轮询*/
         #if ( ( configUSE_PREEMPTION == 1 ) && ( configUSE_TIME_SLICING == 1 ) )
         {
             if( listCURRENT_LIST_LENGTH( &( pxReadyTasksLists[ pxCurrentTCB->uxPriority ] ) ) > ( UBaseType_t ) 1 )
