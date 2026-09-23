@@ -28,14 +28,43 @@
  * 预分频 72 -> 计数频率 1 MHz。
  */
 static volatile uint32_t g_rt_hi = 0;
+static TaskHandle_t g_notify_task = NULL;
+
+volatile uint32_t g_notify_isr_count = 0;
+volatile uint32_t g_notify_isr_yield_count = 0;
+
+void vRunTimeStatsSetNotifyTask(TaskHandle_t task)
+{
+	g_notify_task = task;
+}
 
 void TIM2_IRQHandler(void)
 {
+	BaseType_t xHigherPriorityTaskWoken = pdFALSE;
+
 	if(TIM_GetITStatus(TIM2,TIM_IT_Update)!=RESET)
 	{
 		TIM_ClearITPendingBit(TIM2,TIM_IT_Update);
 		g_rt_hi++;
+
+		/*
+		 * TIM2 每 65.536 ms 溢出一次。每 16 次才通知，既得到约 1 s 的
+		 * 可观察节拍，也避免学习实验频繁抢占现有业务任务。
+		 */
+		if(((g_rt_hi & 0x0FU) == 0U) && (g_notify_task != NULL))
+		{
+			vTaskNotifyGiveFromISR(g_notify_task,&xHigherPriorityTaskWoken);
+			g_notify_isr_count++;
+
+			if(xHigherPriorityTaskWoken != pdFALSE)
+			{
+				g_notify_isr_yield_count++;
+			}
+		}
 	}
+
+	/* 这里只挂起 PendSV；真正的上下文切换要等当前 TIM2 ISR 退出。 */
+	portYIELD_FROM_ISR(xHigherPriorityTaskWoken);
 }
 
 uint32_t vGetRunTimeCounter(void)

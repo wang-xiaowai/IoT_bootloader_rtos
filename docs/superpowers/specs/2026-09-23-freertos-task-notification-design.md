@@ -41,7 +41,7 @@
 - ISR 使用局部变量 `BaseType_t xHigherPriorityTaskWoken = pdFALSE`，调用 `vTaskNotifyGiveFromISR()` 后，在中断退出路径调用 `portYIELD_FROM_ISR(xHigherPriorityTaskWoken)`。
 - 增加全局调试量，分别记录 ISR 通知次数以及 `xHigherPriorityTaskWoken` 被置为 `pdTRUE` 的次数，避免只通过单次断点扰动时序来判断结果。
 - 第二阶段不创建 `notify_send_task`，避免任务发送和 ISR 发送同时修改同一个通知槽位；只保留 `notify_wait_task`。
-- `notify_wait_task` 优先级设为 6，高于当前最高业务任务优先级 5，使 TIM2 ISR 唤醒它时应稳定得到 `xHigherPriorityTaskWoken=pdTRUE`。
+- 将 `configMAX_PRIORITIES` 从 6 调整为 7，使合法任务优先级范围由 0～5 扩展为 0～6；`notify_wait_task` 设为优先级 6，高于当前最高业务任务优先级 5，使 TIM2 ISR 唤醒它时应稳定得到 `xHigherPriorityTaskWoken=pdTRUE`。
 - 等待端继续使用 `ulTaskNotifyTake(pdTRUE, portMAX_DELAY)`。预期每次正常返回 1；若调试暂停导致多个 TIM2 更新在任务消费前累计，允许返回大于 1，并以 TCB 中实际通知值为准。
 
 ### 第二阶段验证点
