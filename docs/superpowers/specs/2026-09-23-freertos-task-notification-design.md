@@ -33,6 +33,25 @@
 - `ulTaskGenericNotifyTake()` 中清零、减一和阻塞等待路径。
 - 后续 ISR 阶段的 `vTaskNotifyGiveFromISR()`、`xHigherPriorityTaskWoken` 和 PendSV 请求。
 
+## 第二阶段：ISR 通知实验
+
+- 复用 `bsp/rt_time_stats.c` 中已有的 TIM2 更新中断，不新增外设，也不占用 USART2 接收路径。
+- TIM2 计数频率为 1 MHz、周期为 65536，因此每约 65.536 ms 进入一次更新中断；每累计 16 次更新才发送一次任务通知，通知周期约为 1.049 s，避免高频唤醒干扰业务任务。
+- TIM2 的 NVIC 抢占优先级保持为 10。该数值不高于 `configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY=5` 所限定的最高 API 调用优先级，因此可以合法调用 FreeRTOS `FromISR` API。
+- ISR 使用局部变量 `BaseType_t xHigherPriorityTaskWoken = pdFALSE`，调用 `vTaskNotifyGiveFromISR()` 后，在中断退出路径调用 `portYIELD_FROM_ISR(xHigherPriorityTaskWoken)`。
+- 增加全局调试量，分别记录 ISR 通知次数以及 `xHigherPriorityTaskWoken` 被置为 `pdTRUE` 的次数，避免只通过单次断点扰动时序来判断结果。
+- 第二阶段不创建 `notify_send_task`，避免任务发送和 ISR 发送同时修改同一个通知槽位；只保留 `notify_wait_task`。
+- `notify_wait_task` 优先级设为 6，高于当前最高业务任务优先级 5，使 TIM2 ISR 唤醒它时应稳定得到 `xHigherPriorityTaskWoken=pdTRUE`。
+- 等待端继续使用 `ulTaskNotifyTake(pdTRUE, portMAX_DELAY)`。预期每次正常返回 1；若调试暂停导致多个 TIM2 更新在任务消费前累计，允许返回大于 1，并以 TCB 中实际通知值为准。
+
+### 第二阶段验证点
+
+1. TIM2 中断优先级满足 FreeRTOS `FromISR` API 的调用约束，运行时不触发中断优先级断言。
+2. 每到第 16 次 TIM2 更新，通知值加一，阻塞中的等待任务进入 Ready。
+3. 因等待任务优先级高于被中断的普通任务，`xHigherPriorityTaskWoken` 被置为 `pdTRUE`。
+4. `portYIELD_FROM_ISR()` 只挂起 PendSV；真正的上下文切换发生在 TIM2 ISR 退出之后。
+5. 等待任务读取并清零通知值，然后再次进入无限期通知等待。
+
 ## 边界
 
 任务通知的接收目标固定为一个任务，不能代替需要多接收者、结构体消息队列、Mutex 所有权或优先级继承的场景。
