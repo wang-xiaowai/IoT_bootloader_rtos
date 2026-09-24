@@ -52,6 +52,24 @@
 4. `portYIELD_FROM_ISR()` 只挂起 PendSV；真正的上下文切换发生在 TIM2 ISR 退出之后。
 5. 等待任务读取并清零通知值，然后再次进入无限期通知等待。
 
+## 第三阶段：`eSetBits` 与 `xTaskNotifyWait()`
+
+- 第二阶段的 TIM2 ISR 计数通知实验在进入本阶段时移除，避免 `vTaskNotifyGiveFromISR()` 的计数语义与事件位语义共用同一个通知槽位；已验证实现保留在 Git 历史中。
+- 恢复一个普通发送任务，优先级为 2；等待任务优先级恢复为 1。发送任务每隔 1 s 连续使用 `eSetBits` 发送 `EVENT_A=(1UL<<0)` 和 `EVENT_B=(1UL<<1)`。
+- 因发送任务优先级高于等待任务，第一次通知只会把等待任务加入 Ready，发送任务可在被抢占前继续设置第二个事件位，使通知值累计为 `EVENT_A|EVENT_B`。
+- 等待任务调用 `xTaskNotifyWait(EVENT_B, EVENT_A, &events, portMAX_DELAY)`：入口尝试清除 B，出口清除 A。
+- 第一次唤醒时通知已处于 `taskNOTIFICATION_RECEIVED`，所以入口清位被跳过；`events` 先取得 A、B 均置位的完整快照，随后出口只清除 A，TCB 中暂时保留 B。
+- 函数返回前通知状态恢复为 `taskNOT_WAITING_NOTIFICATION`。等待任务下一轮调用时没有 pending 通知，因此这次入口清位生效，清除遗留的 B，然后任务进入阻塞。
+- 增加 Watch 调试量记录两次发送结果、`xTaskNotifyWait()` 返回值、返回快照和成功接收次数。观察 TCB 内部值时断点应分别放在第一次 Wait 返回后和下一轮入口清位之后。
+- `configMAX_PRIORITIES` 恢复为 6，因为本阶段合法任务优先级重新落在 0～5 范围内。
+
+### 第三阶段预期结果
+
+1. 两次 `eSetBits` 后，通知值为 `0b0011`，不会像 `eIncrement` 那样变成数值 2。
+2. 第一次 Wait 的返回值为 `pdTRUE`，返回快照为 `0b0011`。
+3. 第一次 Wait 执行出口清位后，TCB 通知值为 `0b0010`。
+4. 第二轮 Wait 执行入口清位后，TCB 通知值为 0，随后任务阻塞。
+
 ## 边界
 
 任务通知的接收目标固定为一个任务，不能代替需要多接收者、结构体消息队列、Mutex 所有权或优先级继承的场景。
