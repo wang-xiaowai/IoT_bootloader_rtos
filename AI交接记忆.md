@@ -1,6 +1,6 @@
 # bootloader_rtos AI 交接记忆（FreeRTOS 移植版）
 
-> 更新时间：2026-09-16（章节按时间顺序追加，越靠后越新；最新状态见文末）
+> 更新时间：2026-09-25（章节按时间顺序追加，越靠后越新；最新状态见文末）
 > 本文件是后续 AI 接手项目时的首要上下文。事实以当前源码、当前 Keil Target 和最新构建产物为准；历史讨论不等于已经实现。
 > 阅读时注意：前文结论可能已被后文推翻，凡两处冲突一律以后文为准。每个阶段只记录"当时的边界"，不等于当前边界。
 
@@ -390,3 +390,88 @@ Boot 的正式 C3 路径：查询 INFO，先提交 WRITING，按块拉取并用 
 - ESP 缓存重新上传版本 11：总长 41,528 字节，payload 41,272 字节，payload CRC32=`0x511144CC`。STM32 真机事务页随后依次写入 WRITING、VERIFYING、VALID，三条记录的版本、总长和 CRC 均一致。
 - 升级完成后请求页 `0x08003C00` 已恢复 `0xFFFFFFFF`；App 包头为版本 11、payload 长度 `0xA138`、CRC `0x511144CC`；VTOR=`0x08004100`，PC=`0x08009DFA`，确认已在 App 中运行。
 - 临时 INFO 返回码和原始行 RAM 诊断量已删除。最终 Boot 重新编译为 Code=8342、RO-data=278、RW-data=100、ZI-data=2660，0 error、0 warning；最终 bin 已用 J-Link 写入 Boot 区并 Verify 成功，复位后仍正常跳版本 11 App。
+
+## 20. FreeRTOS 任务通知学习现场（2026-09-23，最新）
+
+### 20.1 Git 和工作区状态
+
+- 当前分支：`learn/freertos-task-notify`。
+- 当前 HEAD：`1ef276b docs: 添加FreeRTOS任务通知实验设计`，设计文档为 `docs/superpowers/specs/2026-09-23-freertos-task-notification-design.md`。
+- `main` 和 `origin/main` 当前均在 `e29713e`；任务通知实验尚未合并、未推送。
+- 互斥量学习分支 `learn/freertos-semaphore` 仍保留在本地，指向 `5ca2189`；不要删除或重写。
+- 当前未提交改动：`User/main.c` 的任务通知实验，以及 `project.uvprojx` 的工作区变化。`project.uvprojx` 当前 `git diff --numstat` 无内容，并有 LF/CRLF 警告；提交前应再核对，若仍无实质差异则用 `git restore project.uvprojx` 清理，不要把换行噪声提交进去。
+- 用户的策略是：FreeRTOS 学习实验先保留在本地 Git，不必推 GitHub；真正稳定的项目逻辑再推送。
+
+### 20.2 当前实验代码与已验证现象
+
+- `User/main.c` 已用 `notify_send_task` / `notify_wait_task` 取代上一阶段的测试队列任务；真实业务队列 `g_sensor_queue` 保留。
+- 等待任务优先级为 1，发送任务优先级为 2。发送任务每隔 1 s 连续调用 4 次 `xTaskNotifyGive(g_notify_wait_handle)`。
+- 当前源码已恢复为 `ulTaskNotifyTake(pdTRUE, portMAX_DELAY)`。调试量为 `g_notify_give_result`、`g_notify_take_value`和 `g_notify_wake_count`。
+- 用户已真机验证 `pdTRUE`：4 次 Give 先将 TCB 中 `ulNotifiedValue[0]` 累加为 4；Take 一次返回 4 并直接清零，`g_notify_wake_count` 每周期只增加 1。
+- 用户已真机验证 `pdFALSE`：连续 Take 返回 `4、3、2、1`，TCB 中的值依次变为 `3、2、1、0`，第五次 Take 才重新阻塞。
+- `g_notify_wake_count` 在 `pdFALSE` 实验中更准确的含义是“成功 Take 次数”：后三次 Take 因计数值仍非零而立即返回，并没有真正经历“阻塞后被唤醒”。
+- 编译、下载和 Watch 现象由用户确认正常；不需要重复这两个基础实验。
+
+### 20.3 已理解的内核关系
+
+- `xTaskNotifyGive()` 通过目标任务句柄直接找到 TCB，操作 `ulNotifiedValue[0]` 和 `ucNotifyState[0]`；默认 `configTASK_NOTIFICATION_ARRAY_ENTRIES=1`。
+- `ucNotifyState` 只是通知语义状态：未等待、正在等待、已收到。它不是任务的 Ready/Blocked/Running 调度状态，也不是链表节点。
+- 任务通知不使用 `xEventListItem`：发送者已持有唯一目标任务句柄，不需要像队列那样在“等待某个对象的多个任务”中按优先级选人。`configASSERT(listLIST_ITEM_CONTAINER(&(pxTCB->xEventListItem)) == NULL)` 正在检查这个前提。
+- 通知等待只把 `xStateListItem` 放入状态链表。`portMAX_DELAY` 且允许无限阻塞时，`prvAddCurrentTaskToDelayedList(..., pdTRUE)` 将它放入 `xSuspendedTaskList`，避免被 Tick 超时唤醒。这不表示用户主动调用了 `vTaskSuspend()`。
+- Give 看到目标原状态为 `taskWAITING_NOTIFICATION` 时，通过 `listREMOVE_ITEM(&(pxTCB->xStateListItem))` 把它从当前状态链表移除，再用 `prvAddTaskToReadyList(pxTCB)` 加入 Ready 链表。
+- `listREMOVE_ITEM()` 通过链表项的 `pxContainer` 反向找到所属链表，所以调用者不需要区分目标当前在 Delayed 还是 Suspended 链表。
+- 如果被唤醒任务优先级高于当前 Give 任务，直接路径调用 `taskYIELD_ANY_CORE_IF_USING_PREEMPTION(pxTCB)`；在当前单核 Cortex-M3 配置下最终请求 PendSV。
+
+### 20.4 刚纠正的关键点：Take 阻塞没有窗口
+
+- 不要把队列的 `vTaskSuspendAll()` / 队列锁流程套到 `ulTaskGenericNotifyTake()`。
+- `ulTaskGenericNotifyTake()` 是在同一个 `taskENTER_CRITICAL()` 临界区内完成：检查通知值为 0、把 `ucNotifyState` 设成 `taskWAITING_NOTIFICATION`、调用 `prvAddCurrentTaskToDelayedList()` 正式进入 Delayed/Suspended 链表、再调用 `portYIELD_WITHIN_API()` 请求切换。
+- `portYIELD_WITHIN_API()` 在这里是“挂起 PendSV 请求”，不等于必须当场完成切换。当前 Cortex-M3 端口要等 `taskEXIT_CRITICAL()` 恢复后，PendSV 才能真正执行。
+- 因此“检查条件 + 设置等待状态 + 加入阻塞链表”是不可被合法的 FreeRTOS `FromISR` API 打断的整体，不存在“通知已到达，任务却又进入无限阻塞”的中间窗口。
+- 比 `configMAX_SYSCALL_INTERRUPT_PRIORITY` 更高的紧急中断可能仍可进入，但它们不得调用 FreeRTOS `FromISR` API，因此不得在这里修改任务通知状态。
+
+### 20.5 下一步必须做什么
+
+1. **先继续读通知 Take 的完整源码，不立即改新 API。** 从 `FreeRTOS-Kernel/tasks.c` 的 `ulTaskGenericNotifyTake()` 继续向下跟，确认第一个临界区负责判断并阻塞，第二个临界区负责读取/清零或减一。重点回答：为什么切换回来后还要再读 `ulNotifiedValue`，以及 `ucNotifyState = taskNOT_WAITING_NOTIFICATION` 在返回前的精确意义。
+2. **再读 Give 的普通任务与 ISR 两条路径。** 对比 `xTaskGenericNotify()` 与 `xTaskGenericNotifyFromISR()`：通知值和状态怎样更新，任务怎样从状态链表进入 Ready，任务版怎样直接请求切换，ISR 版为什么只通过 `pxHigherPriorityTaskWoken` 把是否切换的决定交给 ISR 退出宏。
+3. **做一个最小 ISR 通知实验。** 优先复用项目中已有、安全且可观察的中断源，在 ISR 中调用 `vTaskNotifyGiveFromISR()`，传入 `BaseType_t xHigherPriorityTaskWoken = pdFALSE`，退出前调用 `portYIELD_FROM_ISR(xHigherPriorityTaskWoken)`。先核对该中断的 NVIC 优先级允许调用 FreeRTOS API，不得盲目在高于 `configMAX_SYSCALL_INTERRUPT_PRIORITY` 的中断中调用。
+4. **ISR 路径验证后，再学 `xTaskNotifyWait()` 的位模式。** 用 `eSetBits` 设置两个事件位，观察入口清除位、退出清除位和 `pulNotificationValue` 返回快照的先后顺序。此阶段再对比 `eSetValueWithOverwrite` 和 `eSetValueWithoutOverwrite`，不要现在一次展开所有通知模式。
+5. **最后收尾。** 运行 `git diff --check`，确认 `project.uvprojx` 是否仅换行噪声；把任务通知实验和必要源码注释分开提交到当前学习分支。然后使用 `learning-summary` 把本阶段已验证结论追加到 `D:\jieli_project\bootloader学习总结`；未经真机验证的 ISR/位通知内容不得写成已完成。
+
+### 20.6 下一个对话的直接起点
+
+先让用户打开 `ulTaskGenericNotifyTake()` 的后半段，从第二个 `taskENTER_CRITICAL()` 开始阅读，不要重复已完成的 `pdTRUE` / `pdFALSE` Watch 实验。先问并讲清：
+
+```text
+1. 任务被通知唤醒、再次获得 CPU 后，ulTaskGenericNotifyTake() 为什么从 portYIELD_WITHIN_API() 后面继续，而不是从函数开头重新执行？
+2. 第二个临界区为什么必须先把 ulNotifiedValue 复制到局部变量 ulReturn，再根据 pdTRUE/pdFALSE 清零或减一？
+3. ucNotifyState 恢复为 taskNOT_WAITING_NOTIFICATION 后，ulNotifiedValue 为什么仍可以大于 0？这两个字段分别表示什么？
+```
+
+这三问完成后，再进入 `xTaskGenericNotifyFromISR()` 和最小 ISR 实验。
+
+## 21. FreeRTOS 任务通知学习完成（2026-09-25，最新）
+
+### 21.1 Git 与当前代码
+
+- 当前分支仍为 `learn/freertos-task-notify`；最终实验代码提交为 `31ba736 feat: 添加任务通知覆盖策略实验`，其后只追加本交接文档更新。本阶段只保留在本地，未推送、未合并 `main`。
+- 本阶段新增提交依次为：`9acc95b`（ISR 实验设计）、`9bcb446`（ISR 实验）、`c7cdf36`（事件位设计）、`a8c16b8`（事件位实验）、`8b225f7`（覆盖策略设计）、`31ba736`（覆盖策略实验）。初始通知设计仍是 `1ef276b`。
+- 当前 `User/main.c` 是最终的覆盖策略对照实验：发送任务优先级 2、等待任务优先级 1；两轮交替测试 `eSetValueWithoutOverwrite` 和 `eSetValueWithOverwrite`。
+- `configMAX_PRIORITIES` 已恢复为 6；TIM2 ISR 已恢复为只维护运行时统计高位，不再发送任务通知。ISR 和事件位实验代码分别保留在历史提交 `9bcb446`、`a8c16b8`。
+- `project.uvprojx` 已确认无内容差异并清理换行状态；当前只剩本交接文件在总结提交前有改动。
+
+### 21.2 已读通并验证的结论
+
+- `ulTaskGenericNotifyTake()` 的第一段临界区原子完成检查、设置 WAITING 和加入状态链表；第二段临界区在任务恢复后读取通知值，再按 `pdTRUE/pdFALSE` 清零或减一。任务恢复执行保存的 PC，不会从函数开头重跑。
+- 普通任务通知和 ISR 通知都只是请求 PendSV，真正切换由 PendSV 完成。普通任务版在 API 内请求；ISR 版通过只置 `pdTRUE` 的 `pxHigherPriorityTaskWoken` 汇总多个 FromISR 操作，再由 ISR 退出宏统一请求。
+- TIM2 ISR 通知已真机通过：中断优先级 10 合法，通知次数、需要切换次数、Take 返回值和成功接收次数符合预期。
+- `xTaskNotifyWait()` 根据 `ucNotifyState` 判断通知是否 pending，不根据通知值是否为零判断；已有通知时跳过入口清位，返回值快照发生在出口清位之前。
+- `eSetBits` 真机结果符合预期：连续设置 A/B 后快照为 `0b0011`，出口清 A 后 TCB 暂留 B，下一轮无 pending 时入口才清 B。
+- 覆盖策略真机结果符合预期：WithoutOverwrite 为 `pdPASS/pdFAIL/100`，WithOverwrite 为 `pdPASS/pdPASS/200`。
+- 最终一次 AC6 构建使用 ArmClang 6.23，Program Size 为 Code=35650、RO-data=16718、RW-data=288、ZI-data=11424，0 error、0 warning。
+
+### 21.3 下一步
+
+- 任务通知模块已收尾，不再重复 Give/Take、ISR、事件位或覆盖实验。
+- 下一学习模块进入 FreeRTOS 事件组。第一步先比较事件组与任务通知 `eSetBits`：事件组对象存储在哪里、为什么能有多个等待任务、等待任意位与全部位如何编码，以及为什么需要事件链表。
+- 学习总结已写入 `D:\jieli_project\bootloader学习总结\问题排查与学习笔记_2026-09-25.txt`，正文编号二百七十五～二百八十四，关键法则 301～314。
