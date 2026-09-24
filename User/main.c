@@ -8,8 +8,8 @@
 #include "usart.h"
 #include "watch_dog.h"
 
-#define NOTIFY_EVENT_A    ( 1UL << 0 )
-#define NOTIFY_EVENT_B    ( 1UL << 1 )
+#define NOTIFY_MODE_WITHOUT_OVERWRITE    0U
+#define NOTIFY_MODE_WITH_OVERWRITE       1U
 
 /*
  * RTOS 版入口：初始化外设 -> 建 7 个任务 -> 把控制权交给调度器。
@@ -29,10 +29,11 @@ static TaskHandle_t g_task_handles[7];
 static TaskHandle_t g_notify_send_handle;
 static TaskHandle_t g_notify_wait_handle;
 
-static volatile BaseType_t g_notify_set_a_result;
-static volatile BaseType_t g_notify_set_b_result;
+static volatile uint32_t g_notify_test_mode;
+static volatile BaseType_t g_notify_first_result;
+static volatile BaseType_t g_notify_second_result;
 static volatile BaseType_t g_notify_wait_result;
-static volatile uint32_t g_notify_wait_value;
+static volatile uint32_t g_notify_received_value;
 static volatile uint32_t g_notify_receive_count;
 
 static volatile uint32_t g_hb_led;
@@ -206,6 +207,9 @@ static void moniter_task(void *param)
 
 static void notify_send_task(void *param)
 {
+	uint32_t mode = NOTIFY_MODE_WITHOUT_OVERWRITE;
+	eNotifyAction action;
+
 	( void )param;
 
 	for( ;; )
@@ -213,37 +217,44 @@ static void notify_send_task(void *param)
 		vTaskDelay(pdMS_TO_TICKS(1000));
 
 		/*
-		 * 发送任务优先级更高，两次按位或会在等待任务运行前完成，
-		 * 因而等待端应一次看到 EVENT_A | EVENT_B。
+		 * 发送任务优先级更高，两次写入完成后等待任务才会运行。
+		 * 两种模式逐轮交替，便于直接对照是否允许覆盖 pending 值。
 		 */
-		g_notify_set_a_result = xTaskNotify(
+		g_notify_test_mode = mode;
+		action = (mode == NOTIFY_MODE_WITHOUT_OVERWRITE)
+		         ? eSetValueWithoutOverwrite
+		         : eSetValueWithOverwrite;
+
+		g_notify_first_result = xTaskNotify(
 			g_notify_wait_handle,
-			NOTIFY_EVENT_A,
-			eSetBits
+			100U,
+			action
 		);
-		g_notify_set_b_result = xTaskNotify(
+		g_notify_second_result = xTaskNotify(
 			g_notify_wait_handle,
-			NOTIFY_EVENT_B,
-			eSetBits
+			200U,
+			action
 		);
+
+		mode ^= 1U;
 	}
 }
 
 static void notify_wait_task(void *param)
 {
-	uint32_t events;
+	uint32_t value;
 
 	( void )param;
 
 	for( ;; )
 	{
 		g_notify_wait_result = xTaskNotifyWait(
-			NOTIFY_EVENT_B,
-			NOTIFY_EVENT_A,
-			&events,
+			0U,
+			0xFFFFFFFFUL,
+			&value,
 			portMAX_DELAY
 		);
-		g_notify_wait_value = events;
+		g_notify_received_value = value;
 
 		if(g_notify_wait_result == pdTRUE)
 		{
