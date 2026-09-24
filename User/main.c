@@ -7,7 +7,9 @@
 #include "stdbool.h"
 #include "usart.h"
 #include "watch_dog.h"
-#include "rt_time_stats.h"
+
+#define NOTIFY_EVENT_A    ( 1UL << 0 )
+#define NOTIFY_EVENT_B    ( 1UL << 1 )
 
 /*
  * RTOS 版入口：初始化外设 -> 建 7 个任务 -> 把控制权交给调度器。
@@ -24,10 +26,14 @@
  * 要对照裸机行为，直接开 D:\jieli_project\bootloader_ac6_test。
  */
 static TaskHandle_t g_task_handles[7];
+static TaskHandle_t g_notify_send_handle;
 static TaskHandle_t g_notify_wait_handle;
 
-static volatile uint32_t g_notify_take_value;
-static volatile uint32_t g_notify_wake_count;
+static volatile BaseType_t g_notify_set_a_result;
+static volatile BaseType_t g_notify_set_b_result;
+static volatile BaseType_t g_notify_wait_result;
+static volatile uint32_t g_notify_wait_value;
+static volatile uint32_t g_notify_receive_count;
 
 static volatile uint32_t g_hb_led;
 static volatile uint32_t g_hb_key;
@@ -198,20 +204,50 @@ static void moniter_task(void *param)
 	}
 }
 
-static void notify_wait_task(void *param)
+static void notify_send_task(void *param)
 {
 	( void )param;
 
 	for( ;; )
 	{
-		g_notify_take_value = ulTaskNotifyTake(
-			pdTRUE,
+		vTaskDelay(pdMS_TO_TICKS(1000));
+
+		/*
+		 * 发送任务优先级更高，两次按位或会在等待任务运行前完成，
+		 * 因而等待端应一次看到 EVENT_A | EVENT_B。
+		 */
+		g_notify_set_a_result = xTaskNotify(
+			g_notify_wait_handle,
+			NOTIFY_EVENT_A,
+			eSetBits
+		);
+		g_notify_set_b_result = xTaskNotify(
+			g_notify_wait_handle,
+			NOTIFY_EVENT_B,
+			eSetBits
+		);
+	}
+}
+
+static void notify_wait_task(void *param)
+{
+	uint32_t events;
+
+	( void )param;
+
+	for( ;; )
+	{
+		g_notify_wait_result = xTaskNotifyWait(
+			NOTIFY_EVENT_B,
+			NOTIFY_EVENT_A,
+			&events,
 			portMAX_DELAY
 		);
+		g_notify_wait_value = events;
 
-		if(g_notify_take_value > 0U)
+		if(g_notify_wait_result == pdTRUE)
 		{
-			g_notify_wake_count++;
+			g_notify_receive_count++;
 		}
 	}
 }
@@ -224,7 +260,8 @@ static void task_creat(void)
 		 xTaskCreate(oled_task, "oled_task", 96, 0, 3, &g_task_handles[3]) != pdPASS  ||
 		 xTaskCreate(st7789_task, "st7789_task", 128, 0, 3, &g_task_handles[4]) != pdPASS ||
 		 xTaskCreate(AT_task, "AT_task", 160, 0, 4, &g_task_handles[5]) != pdPASS   ||
-		 xTaskCreate(notify_wait_task, "notify_wait", 64, 0, 6, &g_notify_wait_handle) != pdPASS ||
+		 xTaskCreate(notify_wait_task, "notify_wait", 64, 0, 1, &g_notify_wait_handle) != pdPASS ||
+		 xTaskCreate(notify_send_task, "notify_send", 64, 0, 2, &g_notify_send_handle) != pdPASS ||
 		 xTaskCreate(moniter_task, "dog_task", 96, 0, 0, &g_task_handles[6]) != pdPASS)
 	{
 		/* 堆不够：vApplicationMallocFailedHook() 会先撞上并停住。 */
@@ -232,9 +269,6 @@ static void task_creat(void)
 		{
 		}
 	}
-
-	/* 调度器启动前注册句柄；TIM2 启动后才会从 ISR 发出实验通知。 */
-	vRunTimeStatsSetNotifyTask(g_notify_wait_handle);
 }
 
 /* 按键触发，打印各任务历史最小剩余栈（单位：word）。 */

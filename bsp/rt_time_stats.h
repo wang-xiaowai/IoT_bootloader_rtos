@@ -2,8 +2,6 @@
 #define RT_TIME_STATS_H_
 
 #include <stdint.h>
-#include "FreeRTOS.h"
-#include "task.h"
 
 /*
  * FreeRTOS 运行时统计的时基，以及 CPU 占用率的调试打印。
@@ -20,13 +18,6 @@ void     vRunTimeStatsTimerInit(void);
 
 /* 返回 32 位微秒计数。由内核调用。 */
 uint32_t vGetRunTimeCounter(void);
-
-/* ISR 任务通知学习实验：注册由 TIM2 周期唤醒的任务。 */
-void vRunTimeStatsSetNotifyTask(TaskHandle_t task);
-
-/* Watch 观察量：已发送通知数，以及需要在 ISR 退出时切换任务的次数。 */
-extern volatile uint32_t g_notify_isr_count;
-extern volatile uint32_t g_notify_isr_yield_count;
 
 /* 按键触发的调试打印：各任务 CPU 占用率。 */
 void dump_cpu_usage(void);

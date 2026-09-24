@@ -32,7 +32,7 @@
 #define configUSE_PORT_OPTIMISED_TASK_SELECTION 1
 
 /* 6 个优先级：0 给空闲任务，1~5 给应用任务。 */
-#define configMAX_PRIORITIES                    ( 7 )
+#define configMAX_PRIORITIES                    ( 6 )
 
 #define configMINIMAL_STACK_SIZE                ( ( unsigned short ) 128 )  /* 512 B */
 
