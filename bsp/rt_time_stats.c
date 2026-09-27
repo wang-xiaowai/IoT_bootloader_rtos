@@ -4,7 +4,9 @@
 #include <stdio.h>
 #include "usart.h"
 #include "rt_time_stats.h"
+#include "event_groups.h"
 
+extern EventGroupHandle_t  g_eventgroup;
 /*
  * 运行时统计时基：TIM2。
  *
@@ -29,12 +31,25 @@
  */
 static volatile uint32_t g_rt_hi = 0;
 
+volatile BaseType_t set_result=pdFALSE;
+volatile uint32_t set_count;
+
 void TIM2_IRQHandler(void)
 {
+	BaseType_t isr_yield=pdFALSE;
 	if(TIM_GetITStatus(TIM2,TIM_IT_Update)!=RESET)
 	{
 		TIM_ClearITPendingBit(TIM2,TIM_IT_Update);
 		g_rt_hi++;
+		set_result=xEventGroupSetBitsFromISR(g_eventgroup,3,&isr_yield);
+		if(set_result==pdPASS)
+		{
+			set_count++;
+		}
+		if(isr_yield==pdTRUE)
+		{
+			portYIELD_FROM_ISR(isr_yield);
+		}
 	}
 }
 

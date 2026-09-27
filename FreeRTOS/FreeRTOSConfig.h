@@ -45,8 +45,12 @@
 #define configUSE_COUNTING_SEMAPHORES           1
 #define configQUEUE_REGISTRY_SIZE               0
 
-/* 本工程用不到软件定时器，关掉能省大约 400 B。 */
-#define configUSE_TIMERS                        0
+/* 事件组 FromISR 依赖定时器服务任务。 */
+#define configUSE_TIMERS                        1
+#define configTIMER_TASK_PRIORITY               4
+#define configTIMER_QUEUE_LENGTH                5
+#define configTIMER_TASK_STACK_DEPTH            64
+#define INCLUDE_xTimerPendFunctionCall          1
 
 /* ---------------------------------------------------------------------------
  * 内存
