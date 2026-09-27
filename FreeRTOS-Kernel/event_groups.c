@@ -343,7 +343,7 @@ EventBits_t xEventGroupWaitBits( EventGroupHandle_t xEventGroup,
         /* Check to see if the wait condition is already met or not. */
         xWaitConditionMet = prvTestWaitCondition( uxCurrentEventBits, uxBitsToWaitFor, xWaitForAllBits );
 
-        if( xWaitConditionMet != pdFALSE )
+        if( xWaitConditionMet != pdFALSE )		//事件已经发生
         {
             /* The wait condition has already been met so there is no need to
              * block. */
@@ -351,23 +351,23 @@ EventBits_t xEventGroupWaitBits( EventGroupHandle_t xEventGroup,
             xTicksToWait = ( TickType_t ) 0;
 
             /* Clear the wait bits if requested to do so. */
-            if( xClearOnExit != pdFALSE )
+            if( xClearOnExit != pdFALSE )		
             {
-                pxEventBits->uxEventBits &= ~uxBitsToWaitFor;
+                pxEventBits->uxEventBits &= ~uxBitsToWaitFor;			//CLEAR the wait bit
             }
             else
             {
                 mtCOVERAGE_TEST_MARKER();
             }
         }
-        else if( xTicksToWait == ( TickType_t ) 0 )
+        else if( xTicksToWait == ( TickType_t ) 0 )		//未发生，但等待时间为0，不等，不进阻塞状态
         {
             /* The wait condition has not been met, but no block time was
              * specified, so just return the current value. */
             uxReturn = uxCurrentEventBits;
             xTimeoutOccurred = pdTRUE;
         }
-        else
+        else		//条件不满足，而且愿意等待
         {
             /* The task is going to block to wait for its required bits to be
              * set.  uxControlBits are used to remember the specified behaviour of
@@ -565,10 +565,10 @@ EventBits_t xEventGroupSetBits( EventGroupHandle_t xEventGroup,
             xMatchFound = pdFALSE;
 
             /* Split the bits waited for from the control bits. */
-            uxControlBits = uxBitsWaitedFor & eventEVENT_BITS_CONTROL_BYTES;
-            uxBitsWaitedFor &= ~eventEVENT_BITS_CONTROL_BYTES;
+            uxControlBits = uxBitsWaitedFor & eventEVENT_BITS_CONTROL_BYTES;   		//get high eight bits
+            uxBitsWaitedFor &= ~eventEVENT_BITS_CONTROL_BYTES;			//low 24 bits
 
-            if( ( uxControlBits & eventWAIT_FOR_ALL_BITS ) == ( EventBits_t ) 0 )
+            if( ( uxControlBits & eventWAIT_FOR_ALL_BITS ) == ( EventBits_t ) 0 )		//single bit
             {
                 /* Just looking for single bit being set. */
                 if( ( uxBitsWaitedFor & pxEventBits->uxEventBits ) != ( EventBits_t ) 0 )
@@ -580,7 +580,7 @@ EventBits_t xEventGroupSetBits( EventGroupHandle_t xEventGroup,
                     mtCOVERAGE_TEST_MARKER();
                 }
             }
-            else if( ( uxBitsWaitedFor & pxEventBits->uxEventBits ) == uxBitsWaitedFor )
+            else if( ( uxBitsWaitedFor & pxEventBits->uxEventBits ) == uxBitsWaitedFor )	//all bits
             {
                 /* All bits are set. */
                 xMatchFound = pdTRUE;
@@ -595,7 +595,7 @@ EventBits_t xEventGroupSetBits( EventGroupHandle_t xEventGroup,
                 /* The bits match.  Should the bits be cleared on exit? */
                 if( ( uxControlBits & eventCLEAR_EVENTS_ON_EXIT_BIT ) != ( EventBits_t ) 0 )
                 {
-                    uxBitsToClear |= uxBitsWaitedFor;
+                    uxBitsToClear |= uxBitsWaitedFor;		//累计清位要求
                 }
                 else
                 {
@@ -618,7 +618,7 @@ EventBits_t xEventGroupSetBits( EventGroupHandle_t xEventGroup,
 
         /* Clear any bits that matched when the eventCLEAR_EVENTS_ON_EXIT_BIT
          * bit was set in the control word. */
-        pxEventBits->uxEventBits &= ~uxBitsToClear;
+        pxEventBits->uxEventBits &= ~uxBitsToClear;		//最后统一清位
     }
     ( void ) xTaskResumeAll();
 

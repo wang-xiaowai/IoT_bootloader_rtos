@@ -7,10 +7,10 @@
 #include "stdbool.h"
 #include "usart.h"
 #include "watch_dog.h"
+#include "event_groups.h"
 
-#define NOTIFY_MODE_WITHOUT_OVERWRITE    0U
-#define NOTIFY_MODE_WITH_OVERWRITE       1U
-
+#define BIT_0 (1<<0u)
+#define BIT_1 (1<<1u)
 /*
  * RTOS 版入口：初始化外设 -> 建 7 个任务 -> 把控制权交给调度器。
  *
@@ -26,15 +26,10 @@
  * 要对照裸机行为，直接开 D:\jieli_project\bootloader_ac6_test。
  */
 static TaskHandle_t g_task_handles[7];
-static TaskHandle_t g_notify_send_handle;
-static TaskHandle_t g_notify_wait_handle;
-
-static volatile uint32_t g_notify_test_mode;
-static volatile BaseType_t g_notify_first_result;
-static volatile BaseType_t g_notify_second_result;
-static volatile BaseType_t g_notify_wait_result;
-static volatile uint32_t g_notify_received_value;
-static volatile uint32_t g_notify_receive_count;
+static TaskHandle_t g_event_set_handles;
+static TaskHandle_t g_event1_wait_handles;
+static TaskHandle_t g_event2_wait_handles;
+static EventGroupHandle_t  g_eventgroup;
 
 static volatile uint32_t g_hb_led;
 static volatile uint32_t g_hb_key;
@@ -205,60 +200,46 @@ static void moniter_task(void *param)
 	}
 }
 
-static void notify_send_task(void *param)
+EventBits_t event_set_result;
+static uint32_t event_set_count;
+static void event_set_task(void *param)
 {
-	uint32_t mode = NOTIFY_MODE_WITHOUT_OVERWRITE;
-	eNotifyAction action;
-
 	( void )param;
-
 	for( ;; )
 	{
 		vTaskDelay(pdMS_TO_TICKS(1000));
-
-		/*
-		 * 发送任务优先级更高，两次写入完成后等待任务才会运行。
-		 * 两种模式逐轮交替，便于直接对照是否允许覆盖 pending 值。
-		 */
-		g_notify_test_mode = mode;
-		action = (mode == NOTIFY_MODE_WITHOUT_OVERWRITE)
-		         ? eSetValueWithoutOverwrite
-		         : eSetValueWithOverwrite;
-
-		g_notify_first_result = xTaskNotify(
-			g_notify_wait_handle,
-			100U,
-			action
-		);
-		g_notify_second_result = xTaskNotify(
-			g_notify_wait_handle,
-			200U,
-			action
-		);
-
-		mode ^= 1U;
+		event_set_result=xEventGroupSetBits(g_eventgroup,BIT_0|BIT_1);
+		if((event_set_result&(BIT_0|BIT_1))==(BIT_0|BIT_1))
+		{
+			event_set_count++;
+		}
 	}
 }
-
-static void notify_wait_task(void *param)
+static uint32_t event_a_count;
+EventBits_t a_wait;
+static void event1_wait_task(void *param)
 {
-	uint32_t value;
-
 	( void )param;
-
 	for( ;; )
 	{
-		g_notify_wait_result = xTaskNotifyWait(
-			0U,
-			0xFFFFFFFFUL,
-			&value,
-			portMAX_DELAY
-		);
-		g_notify_received_value = value;
-
-		if(g_notify_wait_result == pdTRUE)
+		a_wait=xEventGroupWaitBits(g_eventgroup,BIT_0,pdPASS,pdFALSE,portMAX_DELAY);
+		if(a_wait&BIT_0)
 		{
-			g_notify_receive_count++;
+			event_a_count++;
+		}
+	}
+}
+static uint32_t event_b_count=0;
+EventBits_t b_wait;
+static void event2_wait_task(void *param)
+{
+	( void )param;
+	for( ;; )
+	{
+		b_wait=xEventGroupWaitBits(g_eventgroup,BIT_0|BIT_1,pdPASS,pdTRUE,portMAX_DELAY);
+		if((b_wait&(BIT_0|BIT_1))==(BIT_0|BIT_1))
+		{
+			event_b_count++;
 		}
 	}
 }
@@ -271,8 +252,9 @@ static void task_creat(void)
 		 xTaskCreate(oled_task, "oled_task", 96, 0, 3, &g_task_handles[3]) != pdPASS  ||
 		 xTaskCreate(st7789_task, "st7789_task", 128, 0, 3, &g_task_handles[4]) != pdPASS ||
 		 xTaskCreate(AT_task, "AT_task", 160, 0, 4, &g_task_handles[5]) != pdPASS   ||
-		 xTaskCreate(notify_wait_task, "notify_wait", 64, 0, 1, &g_notify_wait_handle) != pdPASS ||
-		 xTaskCreate(notify_send_task, "notify_send", 64, 0, 2, &g_notify_send_handle) != pdPASS ||
+		 xTaskCreate(event1_wait_task, "event1_wait_task", 64, 0, 1, &g_event1_wait_handles) != pdPASS ||
+		xTaskCreate(event2_wait_task, "event2_wait_task", 64, 0, 1, &g_event2_wait_handles) != pdPASS ||
+		 xTaskCreate(event_set_task, "event_set_task", 64, 0, 2, &g_event_set_handles) != pdPASS ||
 		 xTaskCreate(moniter_task, "dog_task", 96, 0, 0, &g_task_handles[6]) != pdPASS)
 	{
 		/* 堆不够：vApplicationMallocFailedHook() 会先撞上并停住。 */
@@ -299,8 +281,10 @@ int main()
 	board_lowlevel_init();
 	board_init();
 
+	g_eventgroup = xEventGroupCreate();
 	g_sensor_queue = xQueueCreate(1,sizeof(sensor_sample_t));
 
+	configASSERT(g_eventgroup != NULL);
 	configASSERT(g_sensor_queue != NULL);
 	task_creat();
 	vTaskStartScheduler();
