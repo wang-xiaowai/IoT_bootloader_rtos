@@ -49,6 +49,7 @@ static QueueHandle_t g_cloud_queue=NULL;
 static QueueHandle_t g_time_queue=NULL;
 static QueueHandle_t g_event_queue=NULL;
 static TaskHandle_t g_at_task_handle=NULL;   /* AT task handle used by ISR wakeups */
+static uint32_t g_at_events=0;                /* response/event bits consumed by AT task */
 
 //项目表
 //matt_token: see bsp/secrets.h (not committed)
@@ -406,12 +407,17 @@ void esp_at_set_task_handle(TaskHandle_t task_handle)
 	g_at_task_handle=task_handle;
 }
 
-void esp_at_notify_from_isr(BaseType_t *pxHigherPriorityTaskWoken)
+void esp_at_notify_from_isr(uint32_t bits,BaseType_t *pxHigherPriorityTaskWoken)
 {
 	if(g_at_task_handle!=NULL)
 	{
-		vTaskNotifyGiveFromISR(g_at_task_handle,pxHigherPriorityTaskWoken);
+		xTaskNotifyFromISR(g_at_task_handle,bits,eSetBits,pxHigherPriorityTaskWoken);
 	}
+}
+
+void esp_at_merge_events(uint32_t bits)
+{
+	g_at_events|=bits;
 }
 
 /*
@@ -436,7 +442,7 @@ void esp_at_post_event(const char* line,uint16_t len,
 		{
 			g_event_drop_cnt++;
 		}
-	esp_at_notify_from_isr(pxHigherPriorityTaskWoken);
+	esp_at_notify_from_isr(AT_EVT_LINE,pxHigherPriorityTaskWoken);
 }
 /*
 解析pc端下发命令
@@ -499,21 +505,21 @@ esp回应消息判断
 */
 static bool esp_at_parse_at_ack(at_ack_t ack)
 {
-	/* 长密码命令的">"不是普通行响应，必须使用独立标志判断。 */
+	/* 长密码命令的">"不是普通行响应，必须使用独立事件位判断。 */
 	if(ack==AT_ACK_PROMPT)
 	{
-		if(!rx_prompt_flag)return false;
-		rx_prompt_flag=0;
-		rx_flag=0;				//丢弃长密码命令在">"之前返回的普通OK
+		if(!(g_at_events & AT_EVT_PROMPT))return false;
+		g_at_events &= ~AT_EVT_PROMPT;
+		g_at_events &= ~AT_EVT_ACK;				//丢弃长密码命令在">"之前返回的普通OK
 		return true;
 	}
-	if(ack==AT_ACK_OK_OR_ERR && rx_err_flag)
+	if(ack==AT_ACK_OK_OR_ERR && (g_at_events & AT_EVT_ERROR))
 	{
-		rx_err_flag=0;
+		g_at_events &= ~AT_EVT_ERROR;
 		return true;
 	}
-	if(!rx_flag)return false;
-	rx_flag=0;
+	if(!(g_at_events & AT_EVT_ACK))return false;
+	g_at_events &= ~AT_EVT_ACK;
 	switch(ack)
 	{
 		case AT_ACK_OK: 							return strstr((const char*)rxbuf,"OK\r\n")!=NULL;
@@ -561,9 +567,9 @@ static uint32_t g_mqtt_rebuild_retry_ms=MQTT_REBUILD_RETRY_MIN_MS;
 /* 每次发送新命令前清掉旧命令标志，避免把迟到的响应误认为本次ACK。 */
 static void mqtt_clear_command_flags(void)
 {
-	rx_flag=0U;
-	rx_err_flag=0U;
-	rx_prompt_flag=0U;
+	g_at_events &= ~AT_EVT_ACK;
+	g_at_events &= ~AT_EVT_ERROR;
+	g_at_events &= ~AT_EVT_PROMPT;
 }
 
 static void mqtt_recovery_complete(void)
@@ -652,9 +658,9 @@ static bool run_mqtt_recovery(void)
 			return true;
 
 		case MQTT_REC_QUERY_ACK:
-			if(rx_flag)
+			if(g_at_events & AT_EVT_ACK)
 			{
-				rx_flag=0U;
+				g_at_events &= ~AT_EVT_ACK;
 				if(!esp_at_parse_mqtt_state(&mqtt_state))
 				{
 					usart_print("[mqtt_r]parse state err\n");
@@ -690,11 +696,11 @@ static bool run_mqtt_recovery(void)
 				}
 				return true;
 			}
-			if(rx_err_flag)
+			if(g_at_events & AT_EVT_ERROR)
 			{
 				usart_print("[mqtt_r]ack err\n");
 				mqtt_recovery_handle_query_failure();
-				rx_err_flag=0U;
+				g_at_events &= ~AT_EVT_ERROR;
 				return true;
 			}
 			if((xTaskGetTickCount()-g_wait_start)>=2000U)
@@ -711,10 +717,10 @@ static bool run_mqtt_recovery(void)
 				mqtt_recovery_complete();
 				return true;
 			}
-			if(rx_err_flag)
+			if(g_at_events & AT_EVT_ERROR)
 			{
 				usart_print("[mqtt_r]sub ack err\n");
-				rx_err_flag=0U;
+				g_at_events &= ~AT_EVT_ERROR;
 				mqtt_recovery_begin_rebuild();
 				return true;
 			}
@@ -750,10 +756,10 @@ static bool run_mqtt_recovery(void)
 				}
 				return true;
 			}
-			if(rx_err_flag)
+			if(g_at_events & AT_EVT_ERROR)
 			{
 				usart_print("[mqtt_r]reb ack err\n");
-				rx_err_flag=0U;
+				g_at_events &= ~AT_EVT_ERROR;
 				mqtt_recovery_schedule_rebuild_retry();
 				return true;
 			}
@@ -803,9 +809,9 @@ static void run_boot_flow(void)
 				{
 					usart_print("[boot]at ack:esp ack timeout\n");
 					g_state=AT_SEND;
-				}else if(rx_err_flag)			//esp回error
+				}else if(g_at_events & AT_EVT_ERROR)			//esp回error
 				{
-					rx_err_flag=0;
+					g_at_events &= ~AT_EVT_ERROR;
 					usart_print("[boot]at ack:esp ack error\n");
 					//错误处理
 					g_state=AT_SEND;
@@ -834,9 +840,9 @@ static void run_active_periodic(void)
 				mqtt_recovery_request();
 		}
 	}
-	else if(rx_err_flag)			//有错误响应
+	else if(g_at_events & AT_EVT_ERROR)			//有错误响应
 	{
-		rx_err_flag=0;
+		g_at_events &= ~AT_EVT_ERROR;
 		/* MQTT失败时不重置上报周期，恢复成功后可以立即补报最新数据。 */
 		if(finished_idx==(int8_t)PERIODIC_MQTT_REPORT_INDEX)
 			mqtt_recovery_request();
@@ -889,14 +895,14 @@ static bool run_exception_condition(void)
 	
 	if(g_wifi_reconnect_waiting)		//重连wifi命令已发，占用串口
 	{
-		if(rx_flag)				//ok
+		if(g_at_events & AT_EVT_ACK)				//ok
 		{
-			rx_flag=0;
+			g_at_events &= ~AT_EVT_ACK;
 			esp_at_set_wifi_state(WIFI_STATE_CONNECTED);				//这里直接操作了g_wifi_state，本来g_wifi_state只由esp_at_parse_at_ack置位的
 			g_wifi_reconnect_waiting=0;
-		}else if(rx_err_flag)
+		}else if(g_at_events & AT_EVT_ERROR)
 		{
-			rx_err_flag=0;
+			g_at_events &= ~AT_EVT_ERROR;
 			g_wifi_reconnect_waiting=0;
 		}else if(xTaskGetTickCount()-g_wifi_reconnect_start>=3000)		//连接wifi给三秒超时时间
 		{
@@ -933,13 +939,13 @@ static bool run_exception_condition(void)
 	
 	if(g_mqtt_reply_waiting)			//设备端ack了，需要等esp响应ok
 	{
-		if(rx_flag)				//esp回ok了
+		if(g_at_events & AT_EVT_ACK)				//esp回ok了
 		{
-			rx_flag=0;
+			g_at_events &= ~AT_EVT_ACK;
 			g_mqtt_reply_waiting=0;
-		}else if(rx_err_flag)
+		}else if(g_at_events & AT_EVT_ERROR)
 		{
-			rx_err_flag=0;
+			g_at_events &= ~AT_EVT_ERROR;
 			g_mqtt_reply_waiting=0;
 			mqtt_recovery_request();
 		}else if(xTaskGetTickCount()-g_mqtt_reply_start>=1500)		//超时了
@@ -965,14 +971,12 @@ static bool run_exception_condition(void)
 	return false;
 }
 
-/*
- * 发送周期命令之前，清楚rx_flag，防止一条命令超时时间过了之后在收到下一条命令ack前ack了，导致误判
- */
-static void clear_rx_flag(void)
+/* 发送新命令前清除上一轮响应事件，避免迟到 ACK 被误判为本轮响应。 */
+static void clear_at_response_events(void)
 {
-	rx_flag = 0U;
-	rx_err_flag = 0U;
-	rx_prompt_flag = 0U;
+	g_at_events &= ~AT_EVT_ACK;
+	g_at_events &= ~AT_EVT_ERROR;
+	g_at_events &= ~AT_EVT_PROMPT;
 }
 
 /*
@@ -981,6 +985,7 @@ static void clear_rx_flag(void)
 void AT_flow_task(void)
 {
 	static uint32_t last_drop_cnt=0;
+
 	if(g_event_drop_cnt!=last_drop_cnt)
 	{
 		last_drop_cnt=g_event_drop_cnt;
@@ -1014,6 +1019,7 @@ void AT_flow_task(void)
 				g_wifi_evt_at=xTaskGetTickCount();
 			}
   }
+	g_at_events &= ~(AT_EVT_LINE|AT_EVT_MQTT);
 	if(!boot_done){run_boot_flow();return;}
 	
 	if(!parse_mqtt_set_state_flag&&run_pc_push_mqtt())		//锁存parse_mqtt_set_state_flag，只可以从0变1
@@ -1041,7 +1047,7 @@ void AT_flow_task(void)
 			if(!g_mqtt_ready)continue;					//恢复完成前暂停上报，避免连续ERROR
 			if(!esp_at_build_mqtt_report())continue;	//没有有效DHT11数据时跳过
 		}
-		clear_rx_flag();
+		clear_at_response_events();
 		usart_send_string(&esp_usart,p->cmd);			
 		g_wait_start=xTaskGetTickCount();			//发完命令开始等待的时间，用于计算命令响应超时，而不是多久发一次命令
 		active_idx=i;

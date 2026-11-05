@@ -10,7 +10,7 @@
 
 uint8_t rxbuf[RX_BUF_SIZE]={0};
 uint8_t mqtt_event_buf[MQTT_EVENT_BUF_SIZE];
-volatile uint8_t rx_flag,rx_err_flag,rx_prompt_flag,rx_mqtt_flag;
+volatile uint8_t rx_mqtt_flag;
 volatile uint16_t rx_len,rx_line_start;
 
 //结构体封装																																						esp默认115200
@@ -128,19 +128,18 @@ void USART2_IRQHandler(void)
 		if(rx_data=='>')
 		{
 			rxbuf[rx_len]='\0';
-			rx_prompt_flag=1;												//长密码或RAW数据输入提示
+			//长密码或RAW数据输入提示
 			rx_len=0;
 			rx_line_start=0;
-			esp_at_notify_from_isr(&woken);
+			esp_at_notify_from_isr(AT_EVT_PROMPT,&woken);
 		}else if(rx_len >=4 
 			&& rxbuf[rx_len-1]=='\n' && rxbuf[rx_len-2]=='\r' 
 			&& rxbuf[rx_len-3]=='K'&& rxbuf[rx_len-4]=='O')			//等完整ok
 		{
 			rxbuf[rx_len]='\0';
-			rx_flag=1;
 			rx_len=0;
 			rx_line_start=0;
-			esp_at_notify_from_isr(&woken);
+			esp_at_notify_from_isr(AT_EVT_ACK,&woken);
 		}else if(rx_len>=7
 			&& rxbuf[rx_len-1]=='\n' && rxbuf[rx_len-2]=='\r' 
 			&& rxbuf[rx_len-3]=='R' && rxbuf[rx_len-4]=='O'
@@ -148,10 +147,9 @@ void USART2_IRQHandler(void)
 			&& rxbuf[rx_len-7]=='E')
 		{
 			rxbuf[rx_len]='\0';
-			rx_err_flag=1;
 			rx_len=0;
 			rx_line_start=0;
-			esp_at_notify_from_isr(&woken);
+			esp_at_notify_from_isr(AT_EVT_ERROR,&woken);
 		}else if(rx_len>=12 && memcmp(rxbuf,"+MQTTSUBRECV",12)==0 
 		  && rxbuf[rx_len-1]=='\n' && rxbuf[rx_len-2]=='\r')							//pc下发命令
 		{
@@ -160,10 +158,10 @@ void USART2_IRQHandler(void)
 				rxbuf[rx_len]='\0';
 				memcpy(mqtt_event_buf,rxbuf,rx_len+1);			//复制
 				rx_mqtt_flag=1;
+				esp_at_notify_from_isr(AT_EVT_MQTT,&woken);
 			}else{}//没消费rx_mqtt_flag（发太快），或者长度越界,错误处理
 				rx_len=0;		//怎么样都得清空缓冲区，不然会污染下一条命令
 				rx_line_start=0;
-			esp_at_notify_from_isr(&woken);
 		}else if(rx_data=='\n')
 		{
 			/* 无人认领的一行：ESP 主动推的异步事件。

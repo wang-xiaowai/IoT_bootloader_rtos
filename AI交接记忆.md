@@ -579,3 +579,41 @@ Boot 的正式 C3 路径：查询 INFO，先提交 WRITING，按块拉取并用 
   约增加 1072 bytes Code、44 bytes RO-data、8 bytes ZI-data。
 - 尚未真机验证。重点检查：开机首屏、2 秒传感器刷新、按键 OLED 更新、
   时间/天气/WiFi 状态变化时的 TFT 刷新，以及显示失败后的 1 秒重试。
+
+
+## 25. 2026-11-05 AT 串口改为任务通知位事件
+
+### 25.1 本轮实现
+
+- 删除 `rx_flag`、`rx_err_flag`、`rx_prompt_flag` 及它们在 `usart.c/usart.h`
+  中的声明和 extern。
+- 新增 AT 事件位：`AT_EVT_ACK`、`AT_EVT_ERROR`、`AT_EVT_PROMPT`、
+  `AT_EVT_MQTT`、`AT_EVT_LINE`。
+- USART2 ISR 使用 `xTaskNotifyFromISR(..., eSetBits, ...)` 发送事件位，
+  不再设置三个全局响应标志。
+- `AT_task` 使用 `xTaskNotifyWait(0, 0xFFFFFFFF, &events, 20ms)` 接收位快照，
+  再调用 `esp_at_merge_events()` 合并到 AT 模块内部的事件字。
+- `esp_at_parse_at_ack()`、MQTT 恢复、WiFi 重连和周期命令处理都改为检查
+  `g_at_events` 的位。
+- `AT_EVT_LINE` 唤醒 AT 任务去消费 `g_event_queue`；异步事件数据仍然通过队列传递。
+- `rx_mqtt_flag` 保留，但含义已经限定为 MQTT 单缓冲的占用/数据所有权标志，
+  不再承担 ACK/ERROR/prompt 的事件判断。
+
+### 25.2 当前边界
+
+- `rxbuf` 仍由 USART2 ISR 写入、AT 任务解析；本轮没有把它改成字节流队列或
+  Stream Buffer，因此极高速连续响应仍需要后续真机压力验证。
+- `g_at_events` 是 AT 任务私有状态，不再由 ISR 写入；ISR 只写任务通知值。
+- 事件位是唤醒和响应类型；真正的 MQTT 下行数据仍在 `mqtt_event_buf`。
+- 显示事件组与 AT 任务通知是两个独立机制：前者用 `xEventGroupWaitBits()`，
+  后者用 `xTaskNotifyWait()`。
+
+### 25.3 构建验证
+
+- 使用 `UV4 -b` 构建 `Target_AC6`：0 Error、0 Warning。
+- 当前 Program Size：
+  `Code=32814 RO-data=16202 RW-data=288 ZI-data=11400`。
+- 与显示事件组化后（Code=32610、RO-data=16202、ZI-data=11400）相比：
+  约增加 204 bytes Code，RO-data 和 ZI-data 不变。
+- 尚未真机验证。下一步重点测试 ACK、ERROR、`>` prompt、MQTT 下行、
+  普通异步行和超时恢复是否仍能一一对应。

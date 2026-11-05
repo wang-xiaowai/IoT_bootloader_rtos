@@ -135,6 +135,8 @@ static void st7789_task(void *param)
 
 static void AT_task(void *param)
 {
+	uint32_t events=0;
+
 	( void )param;
 
 	for( ;; )
@@ -142,10 +144,12 @@ static void AT_task(void *param)
 		g_tasks[5].func();
 		g_hb_At=xTaskGetTickCount();
 
-		/* USART2 RX wakes this task as soon as a complete response arrives.
-		 * The 20 ms timeout is only the fallback for state-machine timers and
-		 * recovery delays, not the normal response path. */
-		(void)ulTaskNotifyTake(pdTRUE,pdMS_TO_TICKS(g_tasks[5].interval));
+		/* USART2 RX delivers AT response type bits. The 20 ms timeout is
+		 * only the fallback for state-machine timers and recovery delays. */
+		events=0;
+		(void)xTaskNotifyWait(0,0xFFFFFFFFUL,&events,
+		                     pdMS_TO_TICKS(g_tasks[5].interval));
+		esp_at_merge_events(events);
 	}
 }
 static void moniter_task(void *param)

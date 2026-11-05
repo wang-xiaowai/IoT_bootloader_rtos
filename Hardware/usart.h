@@ -20,7 +20,7 @@ typedef struct {
 extern uint8_t rxbuf[RX_BUF_SIZE];
 extern uint8_t mqtt_event_buf[MQTT_EVENT_BUF_SIZE];
 
-extern volatile uint8_t rx_flag,rx_err_flag,rx_prompt_flag,rx_mqtt_flag;
+extern volatile uint8_t rx_mqtt_flag;
 extern usart_t esp_usart;
 extern usart_t ch340_usart;
 

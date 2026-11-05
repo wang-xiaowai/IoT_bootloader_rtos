@@ -52,12 +52,20 @@ typedef struct{
 extern uint16_t g_matt_set_ota_led_state;
 extern wifi_state_t g_wifi_sate;
 
+/* AT RX events are delivered as task-notification bits. */
+#define AT_EVT_ACK       ((uint32_t)0x00000001UL)
+#define AT_EVT_ERROR     ((uint32_t)0x00000002UL)
+#define AT_EVT_PROMPT    ((uint32_t)0x00000004UL)
+#define AT_EVT_MQTT      ((uint32_t)0x00000008UL)
+#define AT_EVT_LINE      ((uint32_t)0x00000010UL)
+
 void esp_at_init(void);
 bool esp_at_get_cloud(esp_cloud_t *out);
 bool esp_at_get_time(esp_time_t *out);
 void esp_at_post_event(const char* line,uint16_t len,BaseType_t *pxHigherPriorityTaskWoken);
 void esp_at_set_task_handle(TaskHandle_t task_handle);
-void esp_at_notify_from_isr(BaseType_t *pxHigherPriorityTaskWoken);
+void esp_at_notify_from_isr(uint32_t bits,BaseType_t *pxHigherPriorityTaskWoken);
+void esp_at_merge_events(uint32_t bits);
 void esp_at_mqtt_update_sensor(uint8_t valid,int16_t temperature,uint16_t humidity);
 void AT_flow_task(void);
 

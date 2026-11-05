@@ -59,7 +59,16 @@ TX 与 RX 是两根独立的线，写进去不会自己收回来，反而可能�
 | `moniter_task` | 0 | 96 | heartbeat 监控，全部任务正常才喂狗 |
 
 `AT_task` 的 20 ms 周期现在只作为状态机定时器和故障恢复的兜底等待；USART2 收到完整
-`OK` / `ERROR` / `>` / MQTT 下行或异步事件时会直接通知它。
+`OK` / `ERROR` / `>` / MQTT 下行或异步事件时会发送任务通知位：
+
+- `AT_EVT_ACK`
+- `AT_EVT_ERROR`
+- `AT_EVT_PROMPT`
+- `AT_EVT_MQTT`
+- `AT_EVT_LINE`
+
+`AT_task` 使用 `xTaskNotifyWait()` 取得事件位，不再依赖 `rx_flag`、`rx_err_flag`、
+`rx_prompt_flag`。`rx_mqtt_flag` 仍保留，因为它表示 MQTT 单缓冲是否被占用，属于数据所有权标志。
 
 `oled_task` 和 `st7789_task` 使用事件组脏位唤醒：
 
