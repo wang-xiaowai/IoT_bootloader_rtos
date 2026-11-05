@@ -45,12 +45,10 @@
 #define configUSE_COUNTING_SEMAPHORES           1
 #define configQUEUE_REGISTRY_SIZE               0
 
-/* 事件组 FromISR 依赖定时器服务任务。 */
-#define configUSE_TIMERS                        1
-#define configTIMER_TASK_PRIORITY               4
-#define configTIMER_QUEUE_LENGTH                5
-#define configTIMER_TASK_STACK_DEPTH            64
-#define INCLUDE_xTimerPendFunctionCall          1
+/* 当前没有软件定时器，也没有事件组 FromISR 路径。
+ * Timer Service 会额外占用任务栈和堆；以后真正需要 xTimer 或
+ * xEventGroupSetBitsFromISR 时再打开。 */
+#define configUSE_TIMERS                        0
 
 /* ---------------------------------------------------------------------------
  * 内存

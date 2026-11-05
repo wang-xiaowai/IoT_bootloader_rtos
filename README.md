@@ -46,19 +46,20 @@ TX 与 RX 是两根独立的线，写进去不会自己收回来，反而可能�
 
 ## 任务划分
 
-`User/main.c` 中共 7 个应用任务：
+`User/main.c` 当前创建 7 个应用任务；FreeRTOS 还会自动创建 idle 任务。
 
-| 任务 | 优先级 | 说明 |
-|---|---:|---|
-| `dht11_task` | 5 | 温湿度采集。µs 级位采样，必须最高优先级 |
-| `AT_task` | 4 | ESP-AT 状态机，独占 `esp_usart` |
-| `oled_task` | 3 | OLED 显示 |
-| `st7789_task` | 3 | 彩屏显示（最长阻塞，与 OLED 同档） |
-| `key_task` | 2 | 按键 |
-| `led_task` | 1 | LED |
-| `moniter_task` | 0 | 心跳监控（各任务置心跳位，全到齐才喂狗） |
+| 任务 | 优先级 | 栈（words） | 说明 |
+|---|---:|---:|---|
+| `dht11_task` | 5 | 128 | 温湿度采集。µs 级位采样，必须最高优先级 |
+| `AT_task` | 4 | 160 | ESP-AT 状态机，独占 `esp_usart`；优先等待 USART2 通知 |
+| `key_task` | 4 | 96 | 按键轮询和调试触发 |
+| `oled_task` | 3 | 96 | OLED 显示 |
+| `st7789_task` | 3 | 128 | 彩屏显示（最长阻塞，与 OLED 同档） |
+| `led_task` | 1 | 64 | LED 状态更新 |
+| `moniter_task` | 0 | 96 | heartbeat 监控，全部任务正常才喂狗 |
 
-任务栈统一 128 words（512 B）。
+`AT_task` 的 20 ms 周期现在只作为状态机定时器和故障恢复的兜底等待；USART2 收到完整
+`OK` / `ERROR` / `>` / MQTT 下行或异步事件时会直接通知它。
 
 ## RTOS 配置
 
@@ -70,10 +71,11 @@ TX 与 RX 是两根独立的线，写进去不会自己收回来，反而可能�
 | `configTICK_RATE_HZ` | 1000（1 tick = 1 ms） |
 | `configUSE_PREEMPTION` | 1（抢占式） |
 | `configMAX_PRIORITIES` | 6 |
-| `configTOTAL_HEAP_SIZE` | 6 KB（heap_4） |
+| `configTOTAL_HEAP_SIZE` | 7 KB（heap_4） |
 | `configMINIMAL_STACK_SIZE` | 128 words（512 B） |
+| `configUSE_TIMERS` | 0（当前不使用软件定时器和事件组 FromISR） |
 
-堆余量的实测数据见 `AI交接记忆.md`。
+堆余量需用 `xPortGetFreeHeapSize()` / `xPortGetMinimumEverFreeHeapSize()` 在真机上确认。
 
 ## 构建
 

@@ -7,10 +7,8 @@
 #include "stdbool.h"
 #include "usart.h"
 #include "watch_dog.h"
-#include "event_groups.h"
+#include "esp_at.h"
 
-#define BIT_0 (1<<0u)
-#define BIT_1 (1<<1u)
 /*
  * RTOS 版入口：初始化外设 -> 建 7 个任务 -> 把控制权交给调度器。
  *
@@ -26,9 +24,6 @@
  * 要对照裸机行为，直接开 D:\jieli_project\bootloader_ac6_test。
  */
 static TaskHandle_t g_task_handles[7];
-static TaskHandle_t g_event_a_handles;
-static TaskHandle_t g_event_b_handles;
-EventGroupHandle_t  g_eventgroup;
 
 static volatile uint32_t g_hb_led;
 static volatile uint32_t g_hb_key;
@@ -120,20 +115,17 @@ static void st7789_task(void *param)
 
 static void AT_task(void *param)
 {
-	TickType_t last = xTaskGetTickCount();
-
 	( void )param;
 
 	for( ;; )
 	{
 		g_tasks[5].func();
-		/* vTaskDelayUntil 而不是 vTaskDelay：前者是绝对周期，
-		 * 任务执行时间不会累加到周期上，闪灯节奏不会越跑越偏。 */
-		if(xTaskDelayUntil(&last, g_tasks[5].interval)==pdFALSE)
-		{
-			usart_print("[at] overrun\n");
-		}
 		g_hb_At=xTaskGetTickCount();
+
+		/* USART2 RX wakes this task as soon as a complete response arrives.
+		 * The 20 ms timeout is only the fallback for state-machine timers and
+		 * recovery delays, not the normal response path. */
+		(void)ulTaskNotifyTake(pdTRUE,pdMS_TO_TICKS(g_tasks[5].interval));
 	}
 }
 static void moniter_task(void *param)
@@ -199,34 +191,6 @@ static void moniter_task(void *param)
 	}
 }
 
-static uint32_t event_a_count;
-EventBits_t a_wait;
-static void event_a_task(void *param)
-{
-	( void )param;
-	for( ;; )
-	{
-		a_wait=xEventGroupWaitBits(g_eventgroup,BIT_0,pdTRUE,pdTRUE,portMAX_DELAY);
-		if(a_wait&BIT_0)
-		{
-			event_a_count++;
-		}
-	}
-}
-static uint32_t event_b_count=0;
-EventBits_t b_wait;
-static void event_b_task(void *param)
-{
-	( void )param;
-	for( ;; )
-	{
-		b_wait=xEventGroupWaitBits(g_eventgroup,BIT_1,pdTRUE,pdTRUE,portMAX_DELAY);
-		if(b_wait&BIT_1)
-		{
-			event_b_count++;
-		}
-	}
-}
 static void task_creat(void)
 {
 	/* 栈按实测水位线分配，公式 max(峰值*1.3, 峰值+32)。实测表见 AI交接记忆.md。 */
@@ -236,8 +200,6 @@ static void task_creat(void)
 		 xTaskCreate(oled_task, "oled_task", 96, 0, 3, &g_task_handles[3]) != pdPASS  ||
 		 xTaskCreate(st7789_task, "st7789_task", 128, 0, 3, &g_task_handles[4]) != pdPASS ||
 		 xTaskCreate(AT_task, "AT_task", 160, 0, 4, &g_task_handles[5]) != pdPASS   ||
-		 xTaskCreate(event_a_task, "event_a_task", 64, 0, 1, &g_event_a_handles) != pdPASS ||
-		xTaskCreate(event_b_task, "event_b_task", 64, 0, 1, &g_event_b_handles) != pdPASS ||
 		 xTaskCreate(moniter_task, "dog_task", 96, 0, 0, &g_task_handles[6]) != pdPASS)
 	{
 		/* 堆不够：vApplicationMallocFailedHook() 会先撞上并停住。 */
@@ -245,6 +207,8 @@ static void task_creat(void)
 		{
 		}
 	}
+
+	esp_at_set_task_handle(g_task_handles[5]);
 }
 
 /* 按键触发，打印各任务历史最小剩余栈（单位：word）。 */
@@ -264,10 +228,8 @@ int main()
 	board_lowlevel_init();
 	board_init();
 
-	g_eventgroup = xEventGroupCreate();
 	g_sensor_queue = xQueueCreate(1,sizeof(sensor_sample_t));
 
-	configASSERT(g_eventgroup != NULL);
 	configASSERT(g_sensor_queue != NULL);
 	task_creat();
 	vTaskStartScheduler();

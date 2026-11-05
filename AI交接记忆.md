@@ -1,6 +1,6 @@
 # bootloader_rtos AI 交接记忆（FreeRTOS 移植版）
 
-> 更新时间：2026-09-25（章节按时间顺序追加，越靠后越新；最新状态见文末）
+> 更新时间：2026-11-05（章节按时间顺序追加，越靠后越新；最新状态见文末）
 > 本文件是后续 AI 接手项目时的首要上下文。事实以当前源码、当前 Keil Target 和最新构建产物为准；历史讨论不等于已经实现。
 > 阅读时注意：前文结论可能已被后文推翻，凡两处冲突一律以后文为准。每个阶段只记录"当时的边界"，不等于当前边界。
 
@@ -475,3 +475,73 @@ Boot 的正式 C3 路径：查询 INFO，先提交 WRITING，按块拉取并用 
 - 任务通知模块已收尾，不再重复 Give/Take、ISR、事件位或覆盖实验。
 - 下一学习模块进入 FreeRTOS 事件组。第一步先比较事件组与任务通知 `eSetBits`：事件组对象存储在哪里、为什么能有多个等待任务、等待任意位与全部位如何编码，以及为什么需要事件链表。
 - 学习总结已写入 `D:\jieli_project\bootloader学习总结\问题排查与学习笔记_2026-09-25.txt`，正文编号二百七十五～二百八十四，关键法则 301～314。
+
+
+## 22. 2026-11-05 基线修正与 AT 任务通知
+
+### 22.1 本轮代码变化
+
+- `bsp/rt_time_stats.c`：`RT_STATUS_SLOTS` 从 10 调整为 12。当前实际是 9 个应用任务 +
+  idle + Timer Service = 11 个；原槽位不够时 `uxTaskGetSystemState()` 会返回 0，
+  按键统计会打印 `[cpu] no stats`。
+- `Hardware/usart.c`：USART2 RX ISR 在完整 `OK` / `ERROR` / `>` / MQTT 下行或普通异步事件后，
+  调用 `esp_at_notify_from_isr()` 唤醒 AT 任务；ISR 末尾统一使用
+  `portYIELD_FROM_ISR()`。
+- `bsp/esp_at.c` / `bsp/esp_at.h`：新增 `esp_at_set_task_handle()` 和
+  `esp_at_notify_from_isr()`；`esp_at_post_event()` 在异步事件入队后也会通知 AT 任务。
+- `User/main.c`：`AT_task` 不再用固定 `vTaskDelayUntil()` 等待 20 ms，而是先执行一次
+  `AT_flow_task()`，再调用 `ulTaskNotifyTake(pdTRUE, 20 ms)`。通知到达时立即处理；
+  20 ms 只作为状态机定时器、退避和故障恢复的兜底。
+- `User/main.c` 在启动调度器前注册 `AT_task` 的 handle。
+- `README.md`：修正任务数量、优先级、栈大小和 `configTOTAL_HEAP_SIZE` 的旧描述。
+
+### 22.2 当前设计边界
+
+- 本轮只把“唤醒路径”改成任务通知；`rx_flag`、`rx_err_flag`、`rx_prompt_flag`、
+  `rx_mqtt_flag` 仍是解析器的状态来源。这样保留了已经验证过的 ACK 解析流程。
+- ESP 异步文本仍由 `g_event_queue` 承载；任务通知只负责唤醒，不承载文本数据。
+- 以后若要彻底替换全局标志，应把 ACK/ERROR/prompt 编码成通知位，并用
+  `xTaskNotifyWait()` 的位模式处理；本轮尚未宣称完成。
+- 事件组学习代码仍保留在 `User/main.c` 和 `bsp/rt_time_stats.c`，没有删除。
+
+### 22.3 构建验证
+
+- 使用 `UV4 -b` 构建 `Target_AC6`：0 Error、0 Warning。
+- 当前构建日志的 Program Size：
+  `Code=33958 RO-data=16214 RW-data=288 ZI-data=11560`。
+- 与交接记忆旧数据相比，本轮新增通知 API 和任务等待逻辑带来约 524 bytes 代码增量；
+  该数值是编译结果，不代表真机性能结论。
+- 当前 build log 记录编译器为 ArmClang V6.7；历史交接中的 6.23 不应再作为当前事实。
+- 本轮没有进行真机通信验证。下一步必须验证：启动命令、ACK、ERROR、`>` 提示符、
+  MQTT 下行、普通异步事件和超时恢复。
+
+### 22.4 下一步
+
+1. 真机验证 AT 通知路径，观察是否出现 ACK 错配、丢失或任务唤醒风暴。
+2. 用按键触发栈水位和 CPU 占用率，确认 `RT_STATUS_SLOTS=12` 已能打印出 11 个任务。
+3. 再进入事件组系统状态/显示事件化阶段：事件组承载状态位，队列承载数据负载。
+
+
+## 23. 2026-11-05 移除未使用的事件组实验
+
+### 23.1 本轮清理
+
+- 删除 `User/main.c` 中的 `event_a_task()`、`event_b_task()`、对应 handle、
+  `g_eventgroup`、`BIT_0` / `BIT_1` 和事件组创建/断言代码。
+- 删除 `bsp/rt_time_stats.c` 中 TIM2 ISR 的 `xEventGroupSetBitsFromISR()` 实验分支、
+  `set_result`、`set_count` 和 `event_groups.h` 依赖。TIM2 现在只维护 32 位运行时统计高位。
+- `FreeRTOS/FreeRTOSConfig.h` 将 `configUSE_TIMERS` 改为 0。
+  当前没有软件定时器，也没有事件组 FromISR 路径，不再创建 Timer Service 任务。
+- `RT_STATUS_SLOTS` 从 12 改为 10；当前实际是 7 个应用任务 + idle = 8 个任务。
+- `event_groups.c` 仍保留在 Keil 工程中，供后续真正学习/使用事件组时继续使用；
+  链接器会移除当前未被引用的 event-group 函数。
+- `README.md` 同步改为 7 个应用任务，并记录 `configUSE_TIMERS=0`。
+
+### 23.2 构建验证
+
+- 使用 `UV4 -b` 构建 `Target_AC6`：0 Error、0 Warning。
+- 当前 Program Size：
+  `Code=31538 RO-data=16158 RW-data=288 ZI-data=11392`。
+- 与清理前（Code=33958、RO-data=16214、ZI-data=11560）相比：
+  约减少 2420 bytes Code、56 bytes RO-data、168 bytes ZI-data。
+- 本轮没有真机验证；AT 通知路径仍需按第 22.3 节列出的项目测试。

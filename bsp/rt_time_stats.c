@@ -4,9 +4,6 @@
 #include <stdio.h>
 #include "usart.h"
 #include "rt_time_stats.h"
-#include "event_groups.h"
-
-extern EventGroupHandle_t  g_eventgroup;
 /*
  * 运行时统计时基：TIM2。
  *
@@ -31,25 +28,12 @@ extern EventGroupHandle_t  g_eventgroup;
  */
 static volatile uint32_t g_rt_hi = 0;
 
-volatile BaseType_t set_result=pdFALSE;
-volatile uint32_t set_count;
-
 void TIM2_IRQHandler(void)
 {
-	BaseType_t isr_yield=pdFALSE;
 	if(TIM_GetITStatus(TIM2,TIM_IT_Update)!=RESET)
 	{
 		TIM_ClearITPendingBit(TIM2,TIM_IT_Update);
 		g_rt_hi++;
-		set_result=xEventGroupSetBitsFromISR(g_eventgroup,3,&isr_yield);
-		if(set_result==pdPASS)
-		{
-			set_count++;
-		}
-		if(isr_yield==pdTRUE)
-		{
-			portYIELD_FROM_ISR(isr_yield);
-		}
 	}
 }
 
@@ -124,8 +108,8 @@ void vRunTimeStatsTimerInit(void)
 
 /*
  * 数组要装得下所有任务，装不下时 uxTaskGetSystemState 会一个都不填、
- * 直接返回 0。现在实际是 7 个应用任务 + idle = 8 个，留点余量给以后加任务。
- * configUSE_TIMERS 是 0，所以没有定时器服务任务。
+ * 直接返回 0。当前实际是 7 个应用任务 + idle = 8 个；
+ * 这里保留 10 个槽位，给以后增加业务任务留余量。
  */
 #define RT_STATUS_SLOTS 10U
 

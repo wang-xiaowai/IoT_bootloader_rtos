@@ -114,6 +114,8 @@ void usart_send_string(usart_t* x_urt,const char* string)
 
 void USART2_IRQHandler(void)
 {
+	BaseType_t woken=pdFALSE;
+
 	if(USART_GetITStatus(esp_usart.usart,USART_IT_RXNE))			//收到数据
 	{
 		uint8_t rx_data=(uint8_t)USART_ReceiveData(esp_usart.usart);	//读DR同时清中断标志位
@@ -129,6 +131,7 @@ void USART2_IRQHandler(void)
 			rx_prompt_flag=1;												//长密码或RAW数据输入提示
 			rx_len=0;
 			rx_line_start=0;
+			esp_at_notify_from_isr(&woken);
 		}else if(rx_len >=4 
 			&& rxbuf[rx_len-1]=='\n' && rxbuf[rx_len-2]=='\r' 
 			&& rxbuf[rx_len-3]=='K'&& rxbuf[rx_len-4]=='O')			//等完整ok
@@ -137,6 +140,7 @@ void USART2_IRQHandler(void)
 			rx_flag=1;
 			rx_len=0;
 			rx_line_start=0;
+			esp_at_notify_from_isr(&woken);
 		}else if(rx_len>=7
 			&& rxbuf[rx_len-1]=='\n' && rxbuf[rx_len-2]=='\r' 
 			&& rxbuf[rx_len-3]=='R' && rxbuf[rx_len-4]=='O'
@@ -147,6 +151,7 @@ void USART2_IRQHandler(void)
 			rx_err_flag=1;
 			rx_len=0;
 			rx_line_start=0;
+			esp_at_notify_from_isr(&woken);
 		}else if(rx_len>=12 && memcmp(rxbuf,"+MQTTSUBRECV",12)==0 
 		  && rxbuf[rx_len-1]=='\n' && rxbuf[rx_len-2]=='\r')							//pc下发命令
 		{
@@ -158,15 +163,18 @@ void USART2_IRQHandler(void)
 			}else{}//没消费rx_mqtt_flag（发太快），或者长度越界,错误处理
 				rx_len=0;		//怎么样都得清空缓冲区，不然会污染下一条命令
 				rx_line_start=0;
+			esp_at_notify_from_isr(&woken);
 		}else if(rx_data=='\n')
 		{
 			/* 无人认领的一行：ESP 主动推的异步事件。
          只把它拷出去，绝不动 rx_len —— 现有解析依赖 rxbuf 累积多行。*/
 			rxbuf[rx_len]='\0';
-			esp_at_post_event((const char*)&rxbuf[rx_line_start],(uint16_t)(rx_len-rx_line_start));
+			esp_at_post_event((const char*)&rxbuf[rx_line_start],(uint16_t)(rx_len-rx_line_start),&woken);
 			rx_line_start=rx_len;			/* 下一行从这里开始 */
 		}
 	}
+
+	portYIELD_FROM_ISR(woken);
 }
 //usart_print重定向
 void usart_print(const char* string)

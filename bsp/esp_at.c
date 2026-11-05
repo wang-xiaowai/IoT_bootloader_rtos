@@ -38,6 +38,7 @@ wifi_state_t g_wifi_sate=WIFI_STATE_NONE;
 static QueueHandle_t g_cloud_queue=NULL;
 static QueueHandle_t g_time_queue=NULL;
 static QueueHandle_t g_event_queue=NULL;
+static TaskHandle_t g_at_task_handle=NULL;   /* AT task handle used by ISR wakeups */
 
 //项目表
 //matt_token: see bsp/secrets.h (not committed)
@@ -385,13 +386,32 @@ bool esp_at_get_time(esp_time_t *out)
 	return (xQueuePeek(g_time_queue,out,0)==pdPASS);
 }
 /*
+ * The AT task is the only consumer of USART2 command responses. Keep the
+ * handle here so the RX ISR can wake it without waiting for the 20 ms poll.
+ * The existing rx_* flags remain the parser's source of truth in this step;
+ * a later pass can replace the flags with notification bits after validation.
+ */
+void esp_at_set_task_handle(TaskHandle_t task_handle)
+{
+	g_at_task_handle=task_handle;
+}
+
+void esp_at_notify_from_isr(BaseType_t *pxHigherPriorityTaskWoken)
+{
+	if(g_at_task_handle!=NULL)
+	{
+		vTaskNotifyGiveFromISR(g_at_task_handle,pxHigherPriorityTaskWoken);
+	}
+}
+
+/*
 将esp回应信息搬到队列
 */
 volatile uint32_t g_event_drop_cnt;
-void esp_at_post_event(const char* line,uint16_t len)
+void esp_at_post_event(const char* line,uint16_t len,
+    BaseType_t *pxHigherPriorityTaskWoken)
 {
     esp_event_t item;
-    BaseType_t woken=pdFALSE;
 
     if(g_event_queue==NULL)return;              /* 队列还没建好，丢掉 */
 
@@ -402,11 +422,11 @@ void esp_at_post_event(const char* line,uint16_t len)
     memcpy(item.line,line,len);
     item.line[len]='\0';
 
-    if(xQueueSendFromISR(g_event_queue,&item,&woken)!=pdPASS)
+    if(xQueueSendFromISR(g_event_queue,&item,pxHigherPriorityTaskWoken)!=pdPASS)
 		{
 			g_event_drop_cnt++;
 		}
-    portYIELD_FROM_ISR(woken);
+	esp_at_notify_from_isr(pxHigherPriorityTaskWoken);
 }
 /*
 解析pc端下发命令

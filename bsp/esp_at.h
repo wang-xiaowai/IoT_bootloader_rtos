@@ -7,6 +7,8 @@
 #include <stdlib.h>
 #include "stdio.h"
 #include "string.h"
+#include "FreeRTOS.h"
+#include "task.h"
 
 typedef struct{
 	char week[4];
@@ -53,7 +55,9 @@ extern wifi_state_t g_wifi_sate;
 void esp_at_init(void);
 bool esp_at_get_cloud(esp_cloud_t *out);
 bool esp_at_get_time(esp_time_t *out);
-void esp_at_post_event(const char* line,uint16_t len);
+void esp_at_post_event(const char* line,uint16_t len,BaseType_t *pxHigherPriorityTaskWoken);
+void esp_at_set_task_handle(TaskHandle_t task_handle);
+void esp_at_notify_from_isr(BaseType_t *pxHigherPriorityTaskWoken);
 void esp_at_mqtt_update_sensor(uint8_t valid,int16_t temperature,uint16_t humidity);
 void AT_flow_task(void);
 
