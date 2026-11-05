@@ -8,6 +8,7 @@
 #include "usart.h"
 #include "watch_dog.h"
 #include "esp_at.h"
+#include "app_events.h"
 
 /*
  * RTOS 版入口：初始化外设 -> 建 7 个任务 -> 把控制权交给调度器。
@@ -24,6 +25,7 @@
  * 要对照裸机行为，直接开 D:\jieli_project\bootloader_ac6_test。
  */
 static TaskHandle_t g_task_handles[7];
+static EventGroupHandle_t g_app_events=NULL;
 
 static volatile uint32_t g_hb_led;
 static volatile uint32_t g_hb_key;
@@ -31,6 +33,30 @@ static volatile uint32_t g_hb_dht11;
 static volatile uint32_t g_hb_oled;
 static volatile uint32_t g_hb_st7789;
 static volatile uint32_t g_hb_At;
+
+void app_events_init(void)
+{
+	g_app_events=xEventGroupCreate();
+	configASSERT(g_app_events!=NULL);
+}
+
+void app_events_set(EventBits_t bits)
+{
+	if(g_app_events!=NULL)
+	{
+		xEventGroupSetBits(g_app_events,bits);
+	}
+}
+
+EventBits_t app_events_wait(EventBits_t bits,BaseType_t clear_on_exit,
+                            TickType_t timeout)
+{
+	if(g_app_events==NULL)
+	{
+		return (EventBits_t)0;
+	}
+	return xEventGroupWaitBits(g_app_events,bits,clear_on_exit,pdFALSE,timeout);
+}
 
 static void led_task(void *param)
 {
@@ -82,32 +108,26 @@ static void dht11_task(void *param)
 
 static void oled_task(void *param)
 {
-	TickType_t last = xTaskGetTickCount();
-
 	( void )param;
 
 	for( ;; )
 	{
+		app_events_wait(APP_EVT_OLED_DIRTY,pdTRUE,
+		                pdMS_TO_TICKS(g_tasks[2].interval));
 		g_tasks[2].func();
-		/* vTaskDelayUntil 而不是 vTaskDelay：前者是绝对周期，
-		 * 任务执行时间不会累加到周期上，闪灯节奏不会越跑越偏。 */
-		vTaskDelayUntil(&last, g_tasks[2].interval);
 		g_hb_oled=xTaskGetTickCount();
 	}
 }
 
 static void st7789_task(void *param)
 {
-	TickType_t last = xTaskGetTickCount();
-
 	( void )param;
 
 	for( ;; )
 	{
+		app_events_wait(APP_EVT_TFT_DIRTY,pdTRUE,
+		                pdMS_TO_TICKS(g_tasks[4].interval));
 		g_tasks[4].func();
-		/* vTaskDelayUntil 而不是 vTaskDelay：前者是绝对周期，
-		 * 任务执行时间不会累加到周期上，闪灯节奏不会越跑越偏。 */
-		vTaskDelayUntil(&last, g_tasks[4].interval);
 		g_hb_st7789=xTaskGetTickCount();
 	}
 }
@@ -227,6 +247,9 @@ int main()
 {
 	board_lowlevel_init();
 	board_init();
+
+	app_events_init();
+	app_events_set(APP_EVT_OLED_DIRTY|APP_EVT_TFT_DIRTY);
 
 	g_sensor_queue = xQueueCreate(1,sizeof(sensor_sample_t));
 

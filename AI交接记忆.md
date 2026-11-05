@@ -545,3 +545,37 @@ Boot 的正式 C3 路径：查询 INFO，先提交 WRITING，按块拉取并用 
 - 与清理前（Code=33958、RO-data=16214、ZI-data=11560）相比：
   约减少 2420 bytes Code、56 bytes RO-data、168 bytes ZI-data。
 - 本轮没有真机验证；AT 通知路径仍需按第 22.3 节列出的项目测试。
+
+
+## 24. 2026-11-05 显示任务事件组化
+
+### 24.1 本轮实现
+
+- 新增 `app/app_events.h`，用两个独立脏位区分显示消费者：
+  `APP_EVT_OLED_DIRTY` 和 `APP_EVT_TFT_DIRTY`。
+- `User/main.c` 创建 `g_app_events` 事件组，并提供 `app_events_set()` /
+  `app_events_wait()` 封装。事件组只在任务上下文使用，没有 FromISR 路径。
+- `oled_task` / `st7789_task` 不再用 500 ms 固定周期刷新，而是等待各自脏位；
+  保留 1 秒兜底超时，用于显示写入失败后的重试和 heartbeat 更新。
+- `dht11_task` 发布新传感器样本后设置 OLED + TFT 脏位。
+- `key_task` 收到用户按键后设置 OLED 脏位。
+- `esp_at.c` 在时间/天气队列更新和 WiFi 状态变化后设置 TFT 脏位；
+  WiFi 状态变化统一通过 `esp_at_set_wifi_state()` 处理。
+- `README.md` 补充显示事件组的数据流和兜底策略。
+
+### 24.2 设计边界
+
+- 事件组只保存“需要刷新”的状态位，不承载温度、时间、天气等数据负载。
+- 两个显示任务使用独立 bit，避免一个任务 clear-on-exit 清掉另一个任务的唤醒条件。
+- 显示任务 1 秒超时后仍会调用一次显示函数，因此 I2C/SPI 写入失败仍能在下一轮重试。
+- 当前没有使用事件组 FromISR，`configUSE_TIMERS` 仍为 0。
+
+### 24.3 构建验证
+
+- 使用 `UV4 -b` 构建 `Target_AC6`：0 Error、0 Warning。
+- 当前 Program Size：
+  `Code=32610 RO-data=16202 RW-data=288 ZI-data=11400`。
+- 与事件组化前（Code=31538、RO-data=16158、ZI-data=11392）相比：
+  约增加 1072 bytes Code、44 bytes RO-data、8 bytes ZI-data。
+- 尚未真机验证。重点检查：开机首屏、2 秒传感器刷新、按键 OLED 更新、
+  时间/天气/WiFi 状态变化时的 TFT 刷新，以及显示失败后的 1 秒重试。

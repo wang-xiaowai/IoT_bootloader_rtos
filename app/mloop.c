@@ -14,6 +14,7 @@
 #include "image.h"
 #include "weather_icons.h"
 #include "rt_time_stats.h"
+#include "app_events.h"
 
 QueueHandle_t g_sensor_queue = NULL;
 
@@ -315,6 +316,7 @@ static void key_task(void)
 	{
 		key_user.active=0;
 		key_user.display=1;
+		app_events_set(APP_EVT_OLED_DIRTY);
 	}
 	if(key_ota.active)
 	{
@@ -344,6 +346,7 @@ static void dht11_task(void)
 	sample.sample_tick = xTaskGetTickCount();
 
 	xQueueOverwrite(g_sensor_queue, &sample);
+	app_events_set(APP_EVT_OLED_DIRTY|APP_EVT_TFT_DIRTY);
 	if(sample.valid!=pdFALSE)
 	{
 		/* 只把完整的新数据交给AT模块，真正发送仍由唯一AT状态机调度。 */
@@ -638,9 +641,9 @@ task_t g_tasks[] = {
 	{.func = led_task, .interval = 500, .last_tick = 0},
 	/* 1 ms调用只推进状态；每秒只有一次约4 ms的同步数据位采样。 */
 	{.func = dht11_task, .interval = 2000, .last_tick = 0},
-	{.func = oled_task, .interval = 500, .last_tick = 0},
+	{.func = oled_task, .interval = 1000, .last_tick = 0},
 	{.func = key_task, .interval = 10, .last_tick = 0},
-	{.func = st7789_task, .interval = 500, .last_tick = 0},
+	{.func = st7789_task, .interval = 1000, .last_tick = 0},
 	{.func = AT_flow_task, .interval = 20, .last_tick = 0},
 };
 

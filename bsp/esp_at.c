@@ -6,6 +6,7 @@
 #include "task.h"
 #include "queue.h"
 #include "secrets.h"
+#include "app_events.h"
 
 #define ESP_EVT_MQTT_DISCONNECTED  "+MQTTDISCONNECTED"
 
@@ -34,6 +35,15 @@ typedef struct{
 }boot_command_t;
 
 wifi_state_t g_wifi_sate=WIFI_STATE_NONE;		
+
+static void esp_at_set_wifi_state(wifi_state_t state)
+{
+	if(g_wifi_sate!=state)
+	{
+		g_wifi_sate=state;
+		app_events_set(APP_EVT_TFT_DIRTY);
+	}
+}
 
 static QueueHandle_t g_cloud_queue=NULL;
 static QueueHandle_t g_time_queue=NULL;
@@ -225,7 +235,7 @@ static bool esp_at_parse_wifi_state(void)
 	if(*p>='0' && *p<='4')
 	{
 		if(xTaskGetTickCount()-g_wifi_evt_at>WIFI_PARSE_STATE_DELAY)//只有在esp回复的wifi状态两秒发送查询状态命令才可信
-		g_wifi_sate=(wifi_state_t)(*p - '0');												//防止在wifi查询命令发出后到置wifi状态这段空挡时间内
+		esp_at_set_wifi_state((wifi_state_t)(*p - '0'));												//防止在wifi查询命令发出后到置wifi状态这段空挡时间内
 		return true;																								//esp下发wifi状态，导致状态异常
 	}
 	return false;
@@ -514,6 +524,7 @@ static bool esp_at_parse_at_ack(at_ack_t ack)
 			if(esp_at_parse_time(&tmp))
 			{
 				xQueueOverwrite(g_time_queue,&tmp);
+				app_events_set(APP_EVT_TFT_DIRTY);
 				return true;
 			}
 			return false;
@@ -524,6 +535,7 @@ static bool esp_at_parse_at_ack(at_ack_t ack)
 			if(esp_at_parse_cloud(&tmp))
 			{
 				xQueueOverwrite(g_cloud_queue,&tmp);
+				app_events_set(APP_EVT_TFT_DIRTY);
 				return true;
 			}
 			return false;
@@ -880,7 +892,7 @@ static bool run_exception_condition(void)
 		if(rx_flag)				//ok
 		{
 			rx_flag=0;
-			g_wifi_sate=WIFI_STATE_CONNECTED;				//这里直接操作了g_wifi_state，本来g_wifi_state只由esp_at_parse_at_ack置位的
+			esp_at_set_wifi_state(WIFI_STATE_CONNECTED);				//这里直接操作了g_wifi_state，本来g_wifi_state只由esp_at_parse_at_ack置位的
 			g_wifi_reconnect_waiting=0;
 		}else if(rx_err_flag)
 		{
@@ -990,15 +1002,15 @@ void AT_flow_task(void)
       }
 			if(strncmp(ev.line,"WIFI CONNECTED",sizeof("WIFI CONNECTED")-1U)==0)
 			{
-				g_wifi_sate=WIFI_STATE_CONNECTING;      /* 关联上了，还没 IP */
+				esp_at_set_wifi_state(WIFI_STATE_CONNECTING);      /* 关联上了，还没 IP */
 				g_wifi_evt_at=xTaskGetTickCount();
 			}else if(strncmp(ev.line,"WIFI GOT IP",sizeof("WIFI GOT IP")-1U)==0)
       {
-				g_wifi_sate=WIFI_STATE_CONNECTED;
+				esp_at_set_wifi_state(WIFI_STATE_CONNECTED);
 				g_wifi_evt_at=xTaskGetTickCount();
 			}else if(strncmp(ev.line,"WIFI DISCONNECT",sizeof("WIFI DISCONNECT")-1U)==0)
 			{
-				g_wifi_sate=WIFI_STATE_DISCONNECT;
+				esp_at_set_wifi_state(WIFI_STATE_DISCONNECT);
 				g_wifi_evt_at=xTaskGetTickCount();
 			}
   }
