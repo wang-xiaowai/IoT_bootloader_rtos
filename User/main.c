@@ -1,4 +1,4 @@
-#include "stm32f10x.h"                  // Device header
+#include "stm32f10x.h"                  // 设备头文件
 #include "FreeRTOS.h"
 #include "task.h"
 #include "board.h"
@@ -144,8 +144,8 @@ static void AT_task(void *param)
 		g_tasks[5].func();
 		g_hb_At=xTaskGetTickCount();
 
-		/* USART2 RX delivers AT response type bits. The 20 ms timeout is
-		 * only the fallback for state-machine timers and recovery delays. */
+		/* USART2 接收中断只负责唤醒；20 ms 超时仅作为状态机定时器和
+		 * 故障恢复的兜底，不是正常响应路径。 */
 		events=0;
 		(void)xTaskNotifyWait(0,USART_RX_EVT_BIT,&events,
 		                     pdMS_TO_TICKS(g_tasks[5].interval));

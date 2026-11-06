@@ -53,9 +53,9 @@ void usart_interrupt_init(usart_t* x_urt)
 	nvic_initstruct.NVIC_IRQChannel=x_urt->irq;
 	nvic_initstruct.NVIC_IRQChannelCmd=ENABLE;
 	/*
-	 * FreeRTOS requires an ISR that calls an "...FromISR" API to sit at or
-	 * below configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY, which is 5 here.
-	 * This ISR writes the RX ring and notifies the AT task, so it uses 6.
+	 * FreeRTOS 要求调用 FromISR API 的中断优先级数值不小于
+	 * configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY（这里是 5）。
+	 * 本 ISR 只写 RX 环形缓冲并唤醒 AT 任务，因此使用优先级 6。
 	 */
 	nvic_initstruct.NVIC_IRQChannelPreemptionPriority=6;
 	nvic_initstruct.NVIC_IRQChannelSubPriority=0;
@@ -144,21 +144,21 @@ static void usart_rx_push_from_isr(uint8_t data,BaseType_t *woken)
 	if(next==g_esp_rx_tail)
 	{
 		g_esp_rx_overflow++;
-		notify=true;       /* Wake the consumer so it can drain or report overflow. */
+		notify=true;       /* 唤醒 AT 任务，让它排空缓冲或报告溢出。 */
 	}else
 	{
 		g_esp_rx_ring[g_esp_rx_head]=data;
 		g_esp_rx_head=next;
 	}
 
-	/* Long HTTP/MQTT lines must wake the task before the ring fills. */
+	/* 长 HTTP/MQTT 行必须在环形缓冲填满前唤醒 AT 任务。 */
 	if((uint16_t)((g_esp_rx_head-g_esp_rx_tail)&(ESP_RX_RING_SIZE-1U)) >=
 	   (uint16_t)(ESP_RX_RING_SIZE/2U))
 	{
 		notify=true;
 	}
 
-	/* Wake the AT task at a line/prompt boundary or half-full ring. */
+	/* 在行结束、prompt 或环形缓冲半满时唤醒 AT 任务。 */
 	if(notify && g_esp_rx_task!=NULL)
 	{
 		xTaskNotifyFromISR(g_esp_rx_task,USART_RX_EVT_BIT,eSetBits,woken);

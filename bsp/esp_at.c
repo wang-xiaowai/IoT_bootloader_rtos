@@ -56,7 +56,7 @@ static QueueHandle_t g_cloud_queue=NULL;
 static QueueHandle_t g_time_queue=NULL;
 static QueueHandle_t g_event_queue=NULL;
 
-/* The AT task owns all of the following state; the USART ISR never touches it. */
+/* 以下状态全部归 AT 任务所有，USART2 ISR 不直接访问。 */
 static uint32_t g_at_events=0;
 static char g_at_response[AT_RESPONSE_MAX];
 static uint16_t g_at_response_len=0;
@@ -68,7 +68,7 @@ static uint8_t g_mqtt_event_ready=0U;
 static void clear_at_response_events(void);
 
 //项目表
-//matt_token: see bsp/secrets.h (not committed)
+// matt_token 见 bsp/secrets.h（该文件不提交）
 static const boot_command_t g_flow[]={
 	{"AT\r\n",    															 200, AT_ACK_OK},
 	{"AT+CWQAP\r\n",                             500, AT_ACK_OK},
@@ -453,7 +453,7 @@ static bool esp_at_is_async_line(const char *line)
 
 volatile uint32_t g_event_drop_cnt;
 
-/* Called from the AT task, not from an ISR. */
+/* 只能由 AT 任务调用，不能从 ISR 调用。 */
 void esp_at_post_event(const char* line,uint16_t len)
 {
 	esp_event_t item;
@@ -523,7 +523,7 @@ static void esp_at_rx_process(void)
 
 		if(data=='>' && g_at_line_len==0U)
 		{
-			/* Prompt has no trailing newline. */
+			/* prompt 没有行尾换行。 */
 			g_at_events|=AT_EVT_PROMPT;
 			continue;
 		}
@@ -534,7 +534,7 @@ static void esp_at_rx_process(void)
 		}
 		else
 		{
-			/* Drop an oversized line instead of letting it poison the next one. */
+			/* 超长行直接丢弃，避免污染下一行。 */
 			g_at_line_len=0U;
 		}
 	}
@@ -604,7 +604,7 @@ static bool esp_at_parse_at_ack(at_ack_t ack)
 {
 	bool result=false;
 
-	/* Long-password prompt has no normal OK line. */
+	/* 长密码 prompt 不会返回普通 OK 行。 */
 	if(ack==AT_ACK_PROMPT)
 	{
 		if(!(g_at_events & AT_EVT_PROMPT))return false;
@@ -924,7 +924,7 @@ static void run_boot_flow(void)
 				{
 					usart_print("[boot]at ack:esp ack timeout\n");
 					g_state=AT_SEND;
-				}else if(g_at_events & AT_EVT_ERROR)			//esp回error
+				}else if(g_at_events & AT_EVT_ERROR)			//ESP 返回 ERROR
 				{
 					g_at_events &= ~AT_EVT_ERROR;
 					usart_print("[boot]at ack:esp ack error\n");
@@ -1010,7 +1010,7 @@ static bool run_exception_condition(void)
 	
 	if(g_wifi_reconnect_waiting)		//重连wifi命令已发，占用串口
 	{
-		if(g_at_events & AT_EVT_ACK)				//ok
+		if(g_at_events & AT_EVT_ACK)				//收到 OK
 		{
 			g_at_events &= ~AT_EVT_ACK;
 			esp_at_set_wifi_state(WIFI_STATE_CONNECTED);				//这里直接操作了g_wifi_state，本来g_wifi_state只由esp_at_parse_at_ack置位的
@@ -1054,7 +1054,7 @@ static bool run_exception_condition(void)
 	
 	if(g_mqtt_reply_waiting)			//设备端ack了，需要等esp响应ok
 	{
-		if(g_at_events & AT_EVT_ACK)				//esp回ok了
+		if(g_at_events & AT_EVT_ACK)				//ESP 返回 OK
 		{
 			g_at_events &= ~AT_EVT_ACK;
 			g_mqtt_reply_waiting=0;

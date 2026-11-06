@@ -99,7 +99,7 @@ USART2 ISR 不再解析 `OK`、`ERROR`、`>` 或 MQTT 文本；`rxbuf`、`rx_len
 
 - **Keil MDK**，Target `Target_AC6`，ArmClang（AC6）
 - 烧录地址 `0x08000000`，长度 `0x10000`，Keil 直接 Download
-- **源码编码为 GBK** —— 新增注释请**只写 ASCII 英文**，中文注释在 AC6 下会产生编码告警
+- **源码编码混合** —— 修改 `bsp/esp_at.c/.h` 时保持 GBK，其他源文件保持原编码；新增注释统一使用中文
 
 ## 文档
 

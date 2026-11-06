@@ -669,3 +669,13 @@ Application: esp_at state machine + cloud/time queues
   MQTT 单缓冲的显式所有权。
 - 尚未真机验证。真机重点是：长 HTTP/MQTT 行、连续多行响应、prompt、异步 WiFi 事件、
   ring 半满通知和 512 B 溢出路径。
+
+
+## 27. 2026-11-06 源码注释统一中文
+
+- 串口、AT、任务入口和 `app/app_events.h` 中新增的英文注释已改为中文。
+- `README.md` 中“只写 ASCII 英文注释”的旧约定已删除，改为：
+  `bsp/esp_at.c/.h` 保持 GBK，其他源文件保持原编码，新增注释统一使用中文。
+- FreeRTOS 内核和 ST 标准库的供应商注释没有修改。
+- 使用 `UV4 -b` 构建 `Target_AC6`：0 Error、0 Warning；
+  Program Size 保持 `Code=32882 RO-data=16274 RW-data=296 ZI-data=12944`。
