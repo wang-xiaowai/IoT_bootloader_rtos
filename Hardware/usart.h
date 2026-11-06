@@ -5,9 +5,12 @@
 #include "stdio.h"
 #include "stdint.h"
 #include "string.h"
+#include "stdbool.h"
+#include "FreeRTOS.h"
+#include "task.h"
 
-#define RX_BUF_SIZE 1024
-#define MQTT_EVENT_BUF_SIZE 256
+#define ESP_RX_RING_SIZE 512U
+#define USART_RX_EVT_BIT ((uint32_t)0x00000001UL)
 
 typedef struct {
 	USART_TypeDef* usart;
@@ -15,12 +18,9 @@ typedef struct {
 	uint16_t		 tx_pin;
 	uint16_t		 rx_pin;
 	uint32_t   baudrate;
+	IRQn_Type irq;
 }usart_t;
 
-extern uint8_t rxbuf[RX_BUF_SIZE];
-extern uint8_t mqtt_event_buf[MQTT_EVENT_BUF_SIZE];
-
-extern volatile uint8_t rx_mqtt_flag;
 extern usart_t esp_usart;
 extern usart_t ch340_usart;
 
@@ -28,5 +28,8 @@ void usart_init(usart_t* usart);
 void usart_interrupt_init(usart_t* x_urt);
 void usart_send_string(usart_t* x_urt,const char* string);
 void usart_print(const char* string);
+void usart_rx_set_notify_task(TaskHandle_t task_handle);
+bool usart_rx_pop(uint8_t *data);
+uint32_t usart_rx_overflow_count(void);
 
 #endif

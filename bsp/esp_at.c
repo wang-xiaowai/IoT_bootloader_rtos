@@ -10,6 +10,13 @@
 
 #define ESP_EVT_MQTT_DISCONNECTED  "+MQTTDISCONNECTED"
 
+#define AT_RESPONSE_MAX 1024U
+#define AT_LINE_MAX 1024U
+#define MQTT_EVENT_BUF_SIZE 256U
+#define AT_EVT_ACK       ((uint32_t)0x00000001UL)
+#define AT_EVT_ERROR     ((uint32_t)0x00000002UL)
+#define AT_EVT_PROMPT    ((uint32_t)0x00000004UL)
+
 //at命令步骤
 typedef enum {
 	AT_SEND,
@@ -48,8 +55,17 @@ static void esp_at_set_wifi_state(wifi_state_t state)
 static QueueHandle_t g_cloud_queue=NULL;
 static QueueHandle_t g_time_queue=NULL;
 static QueueHandle_t g_event_queue=NULL;
-static TaskHandle_t g_at_task_handle=NULL;   /* AT task handle used by ISR wakeups */
-static uint32_t g_at_events=0;                /* response/event bits consumed by AT task */
+
+/* The AT task owns all of the following state; the USART ISR never touches it. */
+static uint32_t g_at_events=0;
+static char g_at_response[AT_RESPONSE_MAX];
+static uint16_t g_at_response_len=0;
+static char g_at_line[AT_LINE_MAX];
+static uint16_t g_at_line_len=0;
+static char g_mqtt_event_buf[MQTT_EVENT_BUF_SIZE];
+static uint8_t g_mqtt_event_ready=0U;
+
+static void clear_at_response_events(void);
 
 //项目表
 //matt_token: see bsp/secrets.h (not committed)
@@ -201,7 +217,7 @@ static bool esp_at_parse_time(esp_time_t* time)
 	+CIPSNTPTIME:Wed Jun 24 10:30:00 2026
   OK
 	*/
-	const char* p=strstr((const char*)rxbuf,"+CIPSNTPTIME:");			//用strstr定位
+	const char* p=strstr((const char*)g_at_response,"+CIPSNTPTIME:");			//用strstr定位
 	if(p==NULL)
 		return false;
 	unsigned int day,hour,minute,second,year;
@@ -227,7 +243,7 @@ static bool esp_at_parse_wifi_state(void)
 
 	OK
 	*/
-	const char* p=strstr((const char*)rxbuf,"+CWSTATE:");
+	const char* p=strstr((const char*)g_at_response,"+CWSTATE:");
 	if(p==NULL)
 	{
 		return false;
@@ -246,6 +262,7 @@ static bool esp_at_parse_wifi_state(void)
 */
 static void esp_at_reconnect_wifi(void)
 {
+	clear_at_response_events();
 	usart_send_string(&esp_usart,g_flow[3].cmd);
 }
 /*
@@ -254,7 +271,7 @@ static void esp_at_reconnect_wifi(void)
  */
 static bool esp_at_parse_mqtt_state(uint8_t* state)
 {
-	const char* p=strstr((const char*)rxbuf,"+MQTTCONN:0,");
+	const char* p=strstr((const char*)g_at_response,"+MQTTCONN:0,");
 
 	if(p==NULL || state==NULL)
 		return false;
@@ -271,7 +288,7 @@ static bool esp_at_parse_mqtt_state(uint8_t* state)
 */
 static bool esp_at_parse_cloud(esp_cloud_t* cloud)
 {
-	const char *p=strstr((const char*)rxbuf,"+HTTPCLIENT:");
+	const char *p=strstr((const char*)g_at_response,"+HTTPCLIENT:");
 	const char *city_start;
 	const char *city_end;
 	const char *code_start;
@@ -397,53 +414,132 @@ bool esp_at_get_time(esp_time_t *out)
 	return (xQueuePeek(g_time_queue,out,0)==pdPASS);
 }
 /*
- * The AT task is the only consumer of USART2 command responses. Keep the
- * handle here so the RX ISR can wake it without waiting for the 20 ms poll.
- * The existing rx_* flags remain the parser's source of truth in this step;
- * a later pass can replace the flags with notification bits after validation.
+ * AT receive path:
+ *   USART2 ISR -> byte ring -> AT task line assembler -> g_at_events / event queue
+ * The ISR no longer parses protocol text or owns a response buffer.
  */
-void esp_at_set_task_handle(TaskHandle_t task_handle)
+static void esp_at_response_append(const char *line)
 {
-	g_at_task_handle=task_handle;
+	uint16_t len=(uint16_t)strlen(line);
+	uint16_t room;
+
+	if(len > (uint16_t)(AT_RESPONSE_MAX-3U))
+		len=(uint16_t)(AT_RESPONSE_MAX-3U);
+
+	room=(uint16_t)(AT_RESPONSE_MAX-g_at_response_len);
+	if((uint16_t)(len+2U)>room)
+	{
+		g_at_response_len=0;
+		room=AT_RESPONSE_MAX;
+	}
+	if((uint16_t)(len+2U)>room)
+		len=(uint16_t)(room-2U);
+
+	memcpy(&g_at_response[g_at_response_len],line,len);
+	g_at_response_len=(uint16_t)(g_at_response_len+len);
+	g_at_response[g_at_response_len++]='\r';
+	g_at_response[g_at_response_len++]='\n';
+	g_at_response[g_at_response_len]='\0';
 }
 
-void esp_at_notify_from_isr(uint32_t bits,BaseType_t *pxHigherPriorityTaskWoken)
+static bool esp_at_is_async_line(const char *line)
 {
-	if(g_at_task_handle!=NULL)
+	return strncmp(line,ESP_EVT_MQTT_DISCONNECTED,
+	               sizeof(ESP_EVT_MQTT_DISCONNECTED)-1U)==0 ||
+	       strcmp(line,"WIFI CONNECTED")==0 ||
+	       strcmp(line,"WIFI GOT IP")==0 ||
+	       strcmp(line,"WIFI DISCONNECT")==0;
+}
+
+volatile uint32_t g_event_drop_cnt;
+
+/* Called from the AT task, not from an ISR. */
+void esp_at_post_event(const char* line,uint16_t len)
+{
+	esp_event_t item;
+	if(g_event_queue==NULL)return;
+
+	if(len>=sizeof(item.line))
+		len=(uint16_t)(sizeof(item.line)-1U);
+	item.len=len;
+	memcpy(item.line,line,len);
+	item.line[len]='\0';
+
+	if(xQueueSend(g_event_queue,&item,0)!=pdPASS)
+		g_event_drop_cnt++;
+}
+
+static void esp_at_rx_handle_line(void)
+{
+	if(g_at_line_len==0U)
+		return;
+
+	g_at_line[g_at_line_len]='\0';
+
+	if(strcmp(g_at_line,"OK")==0)
 	{
-		xTaskNotifyFromISR(g_at_task_handle,bits,eSetBits,pxHigherPriorityTaskWoken);
+		esp_at_response_append(g_at_line);
+		g_at_events|=AT_EVT_ACK;
+	}
+	else if(strcmp(g_at_line,"ERROR")==0)
+	{
+		esp_at_response_append(g_at_line);
+		g_at_events|=AT_EVT_ERROR;
+	}
+	else if(strncmp(g_at_line,"+MQTTSUBRECV",12U)==0)
+	{
+		if(!g_mqtt_event_ready && g_at_line_len<sizeof(g_mqtt_event_buf))
+		{
+			memcpy(g_mqtt_event_buf,g_at_line,(size_t)g_at_line_len+1U);
+			g_mqtt_event_ready=1U;
+		}
+	}
+	else if(esp_at_is_async_line(g_at_line))
+	{
+		esp_at_post_event(g_at_line,g_at_line_len);
+	}
+	else
+	{
+		esp_at_response_append(g_at_line);
+	}
+
+	g_at_line_len=0U;
+}
+
+static void esp_at_rx_process(void)
+{
+	uint8_t data;
+
+	while(usart_rx_pop(&data))
+	{
+		if(data=='\r')
+			continue;
+
+		if(data=='\n')
+		{
+			esp_at_rx_handle_line();
+			continue;
+		}
+
+		if(data=='>' && g_at_line_len==0U)
+		{
+			/* Prompt has no trailing newline. */
+			g_at_events|=AT_EVT_PROMPT;
+			continue;
+		}
+
+		if(g_at_line_len < (AT_LINE_MAX-1U))
+		{
+			g_at_line[g_at_line_len++]=(char)data;
+		}
+		else
+		{
+			/* Drop an oversized line instead of letting it poison the next one. */
+			g_at_line_len=0U;
+		}
 	}
 }
 
-void esp_at_merge_events(uint32_t bits)
-{
-	g_at_events|=bits;
-}
-
-/*
-将esp回应信息搬到队列
-*/
-volatile uint32_t g_event_drop_cnt;
-void esp_at_post_event(const char* line,uint16_t len,
-    BaseType_t *pxHigherPriorityTaskWoken)
-{
-    esp_event_t item;
-
-    if(g_event_queue==NULL)return;              /* 队列还没建好，丢掉 */
-
-    if(len>=sizeof(item.line))
-        len=(uint16_t)(sizeof(item.line)-1U);   /* 超长截断，留位置给结束符 */
-
-    item.len=len;
-    memcpy(item.line,line,len);
-    item.line[len]='\0';
-
-    if(xQueueSendFromISR(g_event_queue,&item,pxHigherPriorityTaskWoken)!=pdPASS)
-		{
-			g_event_drop_cnt++;
-		}
-	esp_at_notify_from_isr(AT_EVT_LINE,pxHigherPriorityTaskWoken);
-}
 /*
 解析pc端下发命令
 +MQTTSUBRECV:0,"$sys/" SECRET_ONENET_PRODUCT "/" SECRET_ONENET_DEVICE "/thing/property/set",50,{"id":"20","version":"1.0","params":{"OTA_LED":1}}
@@ -451,7 +547,7 @@ void esp_at_post_event(const char* line,uint16_t len,
 static bool esp_at_parse_mqtt_set(char* id, uint16_t* state)
 {
     // 1. 先找到 "+MQTTSUBRECV"
-    const char* p = strstr((const char*)mqtt_event_buf, "+MQTTSUBRECV");
+    const char* p = strstr((const char*)g_mqtt_event_buf, "+MQTTSUBRECV");
     if (p == NULL) return false;
     
     // 2. 找到第一个 '{'，即 JSON 体的开始
@@ -498,6 +594,7 @@ static void esp_at_ack_mqtt_set(const char* id)
 	// 发送 AT 命令
 	static char cmd[256];
 	sprintf(cmd, "AT+MQTTPUB=0,\"%s\",\"%s\",0,0\r\n", ack_topic, ack_payload);
+	clear_at_response_events();
 	usart_send_string(&esp_usart, cmd);
 }
 /*
@@ -505,53 +602,69 @@ esp回应消息判断
 */
 static bool esp_at_parse_at_ack(at_ack_t ack)
 {
-	/* 长密码命令的">"不是普通行响应，必须使用独立事件位判断。 */
+	bool result=false;
+
+	/* Long-password prompt has no normal OK line. */
 	if(ack==AT_ACK_PROMPT)
 	{
 		if(!(g_at_events & AT_EVT_PROMPT))return false;
-		g_at_events &= ~AT_EVT_PROMPT;
-		g_at_events &= ~AT_EVT_ACK;				//丢弃长密码命令在">"之前返回的普通OK
+		g_at_events &= ~(AT_EVT_PROMPT|AT_EVT_ACK);
+		g_at_response_len=0U;
 		return true;
 	}
 	if(ack==AT_ACK_OK_OR_ERR && (g_at_events & AT_EVT_ERROR))
 	{
 		g_at_events &= ~AT_EVT_ERROR;
+		g_at_response_len=0U;
 		return true;
 	}
 	if(!(g_at_events & AT_EVT_ACK))return false;
 	g_at_events &= ~AT_EVT_ACK;
+
 	switch(ack)
 	{
-		case AT_ACK_OK: 							return strstr((const char*)rxbuf,"OK\r\n")!=NULL;
-		case AT_ACK_OK_OR_ERR:   			return strstr((const char*)rxbuf,"OK\r\n")!=NULL;
-		case AT_ACK_TIME:							
+		case AT_ACK_OK:
+			result=strstr(g_at_response,"OK\r\n")!=NULL;
+			break;
+		case AT_ACK_OK_OR_ERR:
+			result=strstr(g_at_response,"OK\r\n")!=NULL;
+			break;
+		case AT_ACK_TIME:
 		{
 			esp_time_t tmp;
 			if(esp_at_parse_time(&tmp))
 			{
 				xQueueOverwrite(g_time_queue,&tmp);
 				app_events_set(APP_EVT_TFT_DIRTY);
-				return true;
+				result=true;
 			}
-			return false;
+			break;
 		}
-		case AT_ACK_CLOUD:						
+		case AT_ACK_CLOUD:
 		{
 			esp_cloud_t tmp;
 			if(esp_at_parse_cloud(&tmp))
 			{
 				xQueueOverwrite(g_cloud_queue,&tmp);
 				app_events_set(APP_EVT_TFT_DIRTY);
-				return true;
+				result=true;
 			}
-			return false;
+			break;
 		}
-		case AT_ACK_WIFI_STATE:				return esp_at_parse_wifi_state();
-		case AT_ACK_MQTT_CONNECT:			return strstr((const char*)rxbuf,"+MQTTCONNECTED:0")!=NULL
-																	&& strstr((const char*)rxbuf,"OK\r\n")!=NULL;
-		default:      								return false;
+		case AT_ACK_WIFI_STATE:
+			result=esp_at_parse_wifi_state();
+			break;
+		case AT_ACK_MQTT_CONNECT:
+			result=strstr(g_at_response,"+MQTTCONNECTED:0")!=NULL &&
+			       strstr(g_at_response,"OK\r\n")!=NULL;
+			break;
+		default:
+			break;
 	}
+	g_at_response_len=0U;
+	return result;
 }
+
 /*启动流程变量*/
 static uint8_t g_step=0,boot_done=0;
 static uint32_t  g_wait_start=0;
@@ -570,6 +683,7 @@ static void mqtt_clear_command_flags(void)
 	g_at_events &= ~AT_EVT_ACK;
 	g_at_events &= ~AT_EVT_ERROR;
 	g_at_events &= ~AT_EVT_PROMPT;
+	g_at_response_len=0U;
 }
 
 static void mqtt_recovery_complete(void)
@@ -792,6 +906,7 @@ static void run_boot_flow(void)
 		switch(g_state)
 		{
 			case AT_SEND:
+				clear_at_response_events();
 				usart_send_string(&esp_usart,g_flow[g_step].cmd);		//发命令
 				g_wait_start=xTaskGetTickCount();					//开始计算时间
 				g_state=AT_WAIT_ACK;										//切换状态
@@ -861,7 +976,7 @@ static void run_active_periodic(void)
 }
 
 /*
- * 设备端响应，mqtt下发任务，消费mqtt_event_buf内容
+ * 设备端响应，mqtt下发任务，消费g_mqtt_event_buf内容
  */
 static char id_str[16]={0};
 static bool parse_mqtt_set_state_flag=0;		//1解析成功
@@ -869,16 +984,16 @@ static bool parse_mqtt_set_state_flag=0;		//1解析成功
 static bool run_pc_push_mqtt(void)
 {
 	/* MQTT订阅,没有任务占用串口，处理pc下发命令 */
-	if(rx_mqtt_flag)
+	if(g_mqtt_event_ready)
 	{
 		
 		if(esp_at_parse_mqtt_set(id_str,&g_matt_set_ota_led_state))	//下发命令解析成功，设备端可以响应了
 		{
-			rx_mqtt_flag=0;
+			g_mqtt_event_ready=0;
 			return true;
 		}
 		usart_print("[pc_mqtt]parse_mqtt_set:pc set err\n");
-		rx_mqtt_flag=0;
+		g_mqtt_event_ready=0;
 	}
 	return false;
 }
@@ -977,6 +1092,7 @@ static void clear_at_response_events(void)
 	g_at_events &= ~AT_EVT_ACK;
 	g_at_events &= ~AT_EVT_ERROR;
 	g_at_events &= ~AT_EVT_PROMPT;
+	g_at_response_len=0U;
 }
 
 /*
@@ -985,6 +1101,8 @@ static void clear_at_response_events(void)
 void AT_flow_task(void)
 {
 	static uint32_t last_drop_cnt=0;
+
+	esp_at_rx_process();
 
 	if(g_event_drop_cnt!=last_drop_cnt)
 	{
@@ -1019,7 +1137,6 @@ void AT_flow_task(void)
 				g_wifi_evt_at=xTaskGetTickCount();
 			}
   }
-	g_at_events &= ~(AT_EVT_LINE|AT_EVT_MQTT);
 	if(!boot_done){run_boot_flow();return;}
 	
 	if(!parse_mqtt_set_state_flag&&run_pc_push_mqtt())		//锁存parse_mqtt_set_state_flag，只可以从0变1

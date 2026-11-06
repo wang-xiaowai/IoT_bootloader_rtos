@@ -617,3 +617,55 @@ Boot 的正式 C3 路径：查询 INFO，先提交 WRITING，按块拉取并用 
   约增加 204 bytes Code，RO-data 和 ZI-data 不变。
 - 尚未真机验证。下一步重点测试 ACK、ERROR、`>` prompt、MQTT 下行、
   普通异步行和超时恢复是否仍能一一对应。
+
+
+## 26. 2026-11-06 串口接收层与 AT 解析层拆分
+
+### 26.1 本轮实现
+
+- `Hardware/usart.c` 不再包含 ESP-AT 协议判断，也不再拥有 `rxbuf`、`rx_len`、
+  `rx_line_start`、`mqtt_event_buf`、`rx_mqtt_flag`。
+- USART2 RX ISR 只做两件事：
+  1. 把字节写入 512 B 环形缓冲；
+  2. 在行结束、prompt 或半满时设置 `USART_RX_EVT_BIT` 唤醒 AT task。
+- `Hardware/usart.h` 新增 `usart_rx_set_notify_task()`、`usart_rx_pop()`、
+  `usart_rx_overflow_count()`；`usart_t` 增加显式 `irq` 字段。
+- `bsp/esp_at.c` 在 AT task 中完成行组装和协议分类：
+  - `OK` -> 内部 `AT_EVT_ACK`
+  - `ERROR` -> 内部 `AT_EVT_ERROR`
+  - `>` -> 内部 `AT_EVT_PROMPT`
+  - `+MQTTSUBRECV` -> `g_mqtt_event_ready`
+  - WiFi 异步事件 -> `g_event_queue`
+- AT 响应缓冲和行缓冲都归 AT task 私有；硬件层不再引用协议文本。
+- `User/main.c` 的 AT task 使用 `xTaskNotifyWait()` 等待 `USART_RX_EVT_BIT`，
+  然后调用 `AT_flow_task()`；`AT_flow_task()` 内部先 drain RX ring，再执行状态机。
+
+### 26.2 数据所有权
+
+```text
+Hardware: USART2 ISR + 512 B byte ring
+              |
+              v
+Protocol: AT task + line/response buffers
+              |
+              v
+Application: esp_at state machine + cloud/time queues
+```
+
+- 环形缓冲只保存原始字节。
+- 行缓冲只保存当前尚未结束的一行。
+- 响应缓冲保存一轮命令的多行响应，供 `esp_at_parse_at_ack()` 解析。
+- `g_mqtt_event_ready` 和 MQTT 单缓冲均属于 AT 模块。
+- 没有跨任务直接访问 `rxbuf` 或硬件寄存器。
+
+### 26.3 构建验证
+
+- 使用 `UV4 -b` 构建 `Target_AC6`：0 Error、0 Warning。
+- 当前 Program Size：
+  `Code=32882 RO-data=16274 RW-data=296 ZI-data=12944`。
+- 与上一版（Code=32814、RO-data=16202、RW-data=288、ZI-data=11400）相比：
+  约增加 68 bytes Code、72 bytes RO-data、8 bytes RW-data、1544 bytes ZI-data。
+  ZI 增量主要来自 512 B RX ring、1024 B line buffer、1024 B response buffer 和
+  MQTT 单缓冲的显式所有权。
+- 尚未真机验证。真机重点是：长 HTTP/MQTT 行、连续多行响应、prompt、异步 WiFi 事件、
+  ring 半满通知和 512 B 溢出路径。

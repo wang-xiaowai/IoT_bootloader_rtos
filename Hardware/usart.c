@@ -2,20 +2,20 @@
 #include "stdbool.h"
 #include "Delay.h"
 #include "usart.h"
-#include "FreeRTOS.h"   
+#include "FreeRTOS.h"
+#include "task.h"
 #include "semphr.h"
-#include "esp_at.h"
 
  #define PRINT_LOCK_WAIT_MS 50
 
-uint8_t rxbuf[RX_BUF_SIZE]={0};
-uint8_t mqtt_event_buf[MQTT_EVENT_BUF_SIZE];
-volatile uint8_t rx_mqtt_flag;
-volatile uint16_t rx_len,rx_line_start;
+static uint8_t g_esp_rx_ring[ESP_RX_RING_SIZE];
+static volatile uint16_t g_esp_rx_head=0U;
+static volatile uint16_t g_esp_rx_tail=0U;
+static volatile uint32_t g_esp_rx_overflow=0U;
+static TaskHandle_t g_esp_rx_task=NULL;
 
-//结构体封装																																						esp默认115200
-usart_t esp_usart={.usart=USART2, .port=GPIOA, .tx_pin=GPIO_Pin_2, .rx_pin=GPIO_Pin_3, .baudrate=115200};
-usart_t ch340_usart={.usart=USART1, .port=GPIOA, .tx_pin=GPIO_Pin_9, .rx_pin=GPIO_Pin_10, .baudrate=115200};
+usart_t esp_usart={.usart=USART2, .port=GPIOA, .tx_pin=GPIO_Pin_2, .rx_pin=GPIO_Pin_3, .baudrate=115200, .irq=USART2_IRQn};
+usart_t ch340_usart={.usart=USART1, .port=GPIOA, .tx_pin=GPIO_Pin_9, .rx_pin=GPIO_Pin_10, .baudrate=115200, .irq=USART1_IRQn};
 
 static SemaphoreHandle_t g_print_lock=NULL;
 
@@ -50,16 +50,12 @@ void usart_init(usart_t* x_urt)
 void usart_interrupt_init(usart_t* x_urt)
 {
 	NVIC_InitTypeDef nvic_initstruct;
-	nvic_initstruct.NVIC_IRQChannel=USART2_IRQn;
+	nvic_initstruct.NVIC_IRQChannel=x_urt->irq;
 	nvic_initstruct.NVIC_IRQChannelCmd=ENABLE;
 	/*
-	 * Was 0 (highest). FreeRTOS requires any ISR that calls an "...FromISR"
-	 * API to sit at or below configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY,
-	 * which is 5 here. Priority 0 additionally outranks the mask level the
-	 * kernel uses to protect its own critical sections.
-	 *
-	 * Phase D adds xQueueSendFromISR() from this ISR to hand AT events to a
-	 * task, so the value has to be corrected before then. 6 it is.
+	 * FreeRTOS requires an ISR that calls an "...FromISR" API to sit at or
+	 * below configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY, which is 5 here.
+	 * This ISR writes the RX ring and notifies the AT task, so it uses 6.
 	 */
 	nvic_initstruct.NVIC_IRQChannelPreemptionPriority=6;
 	nvic_initstruct.NVIC_IRQChannelSubPriority=0;
@@ -112,68 +108,76 @@ void usart_send_string(usart_t* x_urt,const char* string)
                                         : "[usart] dbg tx fail\n");
 }
 
+void usart_rx_set_notify_task(TaskHandle_t task_handle)
+{
+	g_esp_rx_task=task_handle;
+}
+
+bool usart_rx_pop(uint8_t *data)
+{
+	bool got=false;
+
+	if(data==NULL)return false;
+
+	taskENTER_CRITICAL();
+	if(g_esp_rx_tail!=g_esp_rx_head)
+	{
+		*data=g_esp_rx_ring[g_esp_rx_tail];
+		g_esp_rx_tail=(uint16_t)((g_esp_rx_tail+1U)&(ESP_RX_RING_SIZE-1U));
+		got=true;
+	}
+	taskEXIT_CRITICAL();
+	return got;
+}
+
+uint32_t usart_rx_overflow_count(void)
+{
+	return g_esp_rx_overflow;
+}
+
+static void usart_rx_push_from_isr(uint8_t data,BaseType_t *woken)
+{
+	uint16_t next=(uint16_t)((g_esp_rx_head+1U)&(ESP_RX_RING_SIZE-1U));
+
+	bool notify=((data=='\n') || (data=='>'));
+
+	if(next==g_esp_rx_tail)
+	{
+		g_esp_rx_overflow++;
+		notify=true;       /* Wake the consumer so it can drain or report overflow. */
+	}else
+	{
+		g_esp_rx_ring[g_esp_rx_head]=data;
+		g_esp_rx_head=next;
+	}
+
+	/* Long HTTP/MQTT lines must wake the task before the ring fills. */
+	if((uint16_t)((g_esp_rx_head-g_esp_rx_tail)&(ESP_RX_RING_SIZE-1U)) >=
+	   (uint16_t)(ESP_RX_RING_SIZE/2U))
+	{
+		notify=true;
+	}
+
+	/* Wake the AT task at a line/prompt boundary or half-full ring. */
+	if(notify && g_esp_rx_task!=NULL)
+	{
+		xTaskNotifyFromISR(g_esp_rx_task,USART_RX_EVT_BIT,eSetBits,woken);
+	}
+}
+
 void USART2_IRQHandler(void)
 {
 	BaseType_t woken=pdFALSE;
 
-	if(USART_GetITStatus(esp_usart.usart,USART_IT_RXNE))			//收到数据
+	if(USART_GetITStatus(esp_usart.usart,USART_IT_RXNE))
 	{
-		uint8_t rx_data=(uint8_t)USART_ReceiveData(esp_usart.usart);	//读DR同时清中断标志位
-		if(rx_len>=RX_BUF_SIZE-1U)
-		{
-			rx_len=0;																//预留字符串结束符位置
-			rx_line_start=0;
-		}
-		rxbuf[rx_len++]=rx_data;
-		if(rx_data=='>')
-		{
-			rxbuf[rx_len]='\0';
-			//长密码或RAW数据输入提示
-			rx_len=0;
-			rx_line_start=0;
-			esp_at_notify_from_isr(AT_EVT_PROMPT,&woken);
-		}else if(rx_len >=4 
-			&& rxbuf[rx_len-1]=='\n' && rxbuf[rx_len-2]=='\r' 
-			&& rxbuf[rx_len-3]=='K'&& rxbuf[rx_len-4]=='O')			//等完整ok
-		{
-			rxbuf[rx_len]='\0';
-			rx_len=0;
-			rx_line_start=0;
-			esp_at_notify_from_isr(AT_EVT_ACK,&woken);
-		}else if(rx_len>=7
-			&& rxbuf[rx_len-1]=='\n' && rxbuf[rx_len-2]=='\r' 
-			&& rxbuf[rx_len-3]=='R' && rxbuf[rx_len-4]=='O'
-			&& rxbuf[rx_len-5]=='R' && rxbuf[rx_len-6]=='R' 
-			&& rxbuf[rx_len-7]=='E')
-		{
-			rxbuf[rx_len]='\0';
-			rx_len=0;
-			rx_line_start=0;
-			esp_at_notify_from_isr(AT_EVT_ERROR,&woken);
-		}else if(rx_len>=12 && memcmp(rxbuf,"+MQTTSUBRECV",12)==0 
-		  && rxbuf[rx_len-1]=='\n' && rxbuf[rx_len-2]=='\r')							//pc下发命令
-		{
-			if(!rx_mqtt_flag&& rx_len<MQTT_EVENT_BUF_SIZE)
-			{
-				rxbuf[rx_len]='\0';
-				memcpy(mqtt_event_buf,rxbuf,rx_len+1);			//复制
-				rx_mqtt_flag=1;
-				esp_at_notify_from_isr(AT_EVT_MQTT,&woken);
-			}else{}//没消费rx_mqtt_flag（发太快），或者长度越界,错误处理
-				rx_len=0;		//怎么样都得清空缓冲区，不然会污染下一条命令
-				rx_line_start=0;
-		}else if(rx_data=='\n')
-		{
-			/* 无人认领的一行：ESP 主动推的异步事件。
-         只把它拷出去，绝不动 rx_len —— 现有解析依赖 rxbuf 累积多行。*/
-			rxbuf[rx_len]='\0';
-			esp_at_post_event((const char*)&rxbuf[rx_line_start],(uint16_t)(rx_len-rx_line_start),&woken);
-			rx_line_start=rx_len;			/* 下一行从这里开始 */
-		}
+		uint8_t data=(uint8_t)USART_ReceiveData(esp_usart.usart);
+		usart_rx_push_from_isr(data,&woken);
 	}
 
 	portYIELD_FROM_ISR(woken);
 }
+
 //usart_print重定向
 void usart_print(const char* string)
 {

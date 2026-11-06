@@ -147,9 +147,8 @@ static void AT_task(void *param)
 		/* USART2 RX delivers AT response type bits. The 20 ms timeout is
 		 * only the fallback for state-machine timers and recovery delays. */
 		events=0;
-		(void)xTaskNotifyWait(0,0xFFFFFFFFUL,&events,
+		(void)xTaskNotifyWait(0,USART_RX_EVT_BIT,&events,
 		                     pdMS_TO_TICKS(g_tasks[5].interval));
-		esp_at_merge_events(events);
 	}
 }
 static void moniter_task(void *param)
@@ -232,7 +231,7 @@ static void task_creat(void)
 		}
 	}
 
-	esp_at_set_task_handle(g_task_handles[5]);
+	usart_rx_set_notify_task(g_task_handles[5]);
 }
 
 /* 按键触发，打印各任务历史最小剩余栈（单位：word）。 */

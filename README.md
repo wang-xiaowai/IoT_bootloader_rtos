@@ -51,24 +51,26 @@ TX 与 RX 是两根独立的线，写进去不会自己收回来，反而可能�
 | 任务 | 优先级 | 栈（words） | 说明 |
 |---|---:|---:|---|
 | `dht11_task` | 5 | 128 | 温湿度采集。µs 级位采样，必须最高优先级 |
-| `AT_task` | 4 | 160 | ESP-AT 状态机，独占 `esp_usart`；优先等待 USART2 通知 |
+| `AT_task` | 4 | 160 | ESP-AT 状态机，独占 `esp_usart`；从 RX 环形缓冲组装并解析 |
 | `key_task` | 4 | 96 | 按键轮询和调试触发 |
 | `oled_task` | 3 | 96 | OLED 显示 |
 | `st7789_task` | 3 | 128 | 彩屏显示（最长阻塞，与 OLED 同档） |
 | `led_task` | 1 | 64 | LED 状态更新 |
 | `moniter_task` | 0 | 96 | heartbeat 监控，全部任务正常才喂狗 |
 
-`AT_task` 的 20 ms 周期现在只作为状态机定时器和故障恢复的兜底等待；USART2 收到完整
-`OK` / `ERROR` / `>` / MQTT 下行或异步事件时会发送任务通知位：
+`AT_task` 的 20 ms 周期现在只作为状态机定时器和故障恢复的兜底等待。串口接收链路为：
 
-- `AT_EVT_ACK`
-- `AT_EVT_ERROR`
-- `AT_EVT_PROMPT`
-- `AT_EVT_MQTT`
-- `AT_EVT_LINE`
+```text
+USART2 RX ISR
+  -> 512 B RX 环形缓冲
+  -> 行结束 / 半满时通知 AT_task
+  -> AT_task 组装完整行
+  -> AT_task 内部生成 OK / ERROR / prompt / MQTT 事件
+```
 
-`AT_task` 使用 `xTaskNotifyWait()` 取得事件位，不再依赖 `rx_flag`、`rx_err_flag`、
-`rx_prompt_flag`。`rx_mqtt_flag` 仍保留，因为它表示 MQTT 单缓冲是否被占用，属于数据所有权标志。
+USART2 ISR 不再解析 `OK`、`ERROR`、`>` 或 MQTT 文本；`rxbuf`、`rx_len`、
+`rx_line_start` 和 `rx_mqtt_flag` 已从硬件层删除。AT 组件内部使用约 1024 B 的响应缓冲
+和 1024 B 的行缓冲；MQTT 下行单缓冲仍保留，但归属 `esp_at.c`。
 
 `oled_task` 和 `st7789_task` 使用事件组脏位唤醒：
 
