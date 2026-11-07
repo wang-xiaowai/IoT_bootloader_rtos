@@ -469,10 +469,12 @@ void esp_at_post_event(const char* line,uint16_t len)
 		g_event_drop_cnt++;
 }
 
-static void esp_at_rx_handle_line(void)
+static bool esp_at_rx_handle_line(void)
 {
+	bool event=false;
+
 	if(g_at_line_len==0U)
-		return;
+		return false;
 
 	g_at_line[g_at_line_len]='\0';
 
@@ -480,11 +482,13 @@ static void esp_at_rx_handle_line(void)
 	{
 		esp_at_response_append(g_at_line);
 		g_at_events|=AT_EVT_ACK;
+		event=true;
 	}
 	else if(strcmp(g_at_line,"ERROR")==0)
 	{
 		esp_at_response_append(g_at_line);
 		g_at_events|=AT_EVT_ERROR;
+		event=true;
 	}
 	else if(strncmp(g_at_line,"+MQTTSUBRECV",12U)==0)
 	{
@@ -492,11 +496,13 @@ static void esp_at_rx_handle_line(void)
 		{
 			memcpy(g_mqtt_event_buf,g_at_line,(size_t)g_at_line_len+1U);
 			g_mqtt_event_ready=1U;
+			event=true;
 		}
 	}
 	else if(esp_at_is_async_line(g_at_line))
 	{
 		esp_at_post_event(g_at_line,g_at_line_len);
+		event=true;
 	}
 	else
 	{
@@ -504,11 +510,13 @@ static void esp_at_rx_handle_line(void)
 	}
 
 	g_at_line_len=0U;
+	return event;
 }
 
-static void esp_at_rx_process(void)
+bool esp_at_rx_process(void)
 {
 	uint8_t data;
+	bool event=false;
 
 	while(usart_rx_pop(&data))
 	{
@@ -517,7 +525,7 @@ static void esp_at_rx_process(void)
 
 		if(data=='\n')
 		{
-			esp_at_rx_handle_line();
+			event|=esp_at_rx_handle_line();
 			continue;
 		}
 
@@ -525,6 +533,7 @@ static void esp_at_rx_process(void)
 		{
 			/* prompt 没有行尾换行。 */
 			g_at_events|=AT_EVT_PROMPT;
+			event=true;
 			continue;
 		}
 
@@ -538,12 +547,10 @@ static void esp_at_rx_process(void)
 			g_at_line_len=0U;
 		}
 	}
+
+	return event;
 }
 
-/*
-解析pc端下发命令
-+MQTTSUBRECV:0,"$sys/" SECRET_ONENET_PRODUCT "/" SECRET_ONENET_DEVICE "/thing/property/set",50,{"id":"20","version":"1.0","params":{"OTA_LED":1}}
-*/
 static bool esp_at_parse_mqtt_set(char* id, uint16_t* state)
 {
     // 1. 先找到 "+MQTTSUBRECV"
@@ -1102,7 +1109,6 @@ void AT_flow_task(void)
 {
 	static uint32_t last_drop_cnt=0;
 
-	esp_at_rx_process();
 
 	if(g_event_drop_cnt!=last_drop_cnt)
 	{

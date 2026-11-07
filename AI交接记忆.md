@@ -679,3 +679,37 @@ Application: esp_at state machine + cloud/time queues
 - FreeRTOS 内核和 ST 标准库的供应商注释没有修改。
 - 使用 `UV4 -b` 构建 `Target_AC6`：0 Error、0 Warning；
   Program Size 保持 `Code=32882 RO-data=16274 RW-data=296 ZI-data=12944`。
+
+
+## 28. 2026-11-07 USART2 TX 异步环形缓冲
+
+### 28.1 本轮实现
+
+- `Hardware/usart.c` 新增 512 B TX 环形缓冲和 TX 完成二值信号量。
+- `usart_send_string()` 改为返回 `bool`：
+  - `esp_usart`：把字符串复制到 TX ring，启动 TXE 中断，等待 TC 完成信号；
+  - `ch340_usart`：继续使用原来的同步发送路径。
+- USART2 ISR 现在同时处理 RX 和 TX：
+  - TXE：从 TX ring 取字节写入 `USART2->DR`；
+  - TX ring 为空：关闭 TXE，打开 TC；
+  - TC：关闭 TC，释放 TX 完成信号量。
+- 发送函数最多等待 `USART_TX_TIMEOUT_MS=200 ms`；失败时返回 `false`，不会永久忙等。
+- 发送前检查 TX ring 是否为空，防止上一笔命令尚未完成时把两条命令拼在一起。
+- 不通过写 SR 的方式清 TC，避免误清同时到达的 RXNE；首字节写 DR 会自然清 TC。
+- 还保留了工作区已有的 AT 处理优化：半满通知只负责搬空 RX ring，没有完整 AT 消息时由 20 ms 超时再推进状态机。
+
+### 28.2 构建验证
+
+- 使用 `UV4 -b` 构建 `Target_AC6`：0 Error、0 Warning。
+- 当前 Program Size：
+  `Code=33538 RO-data=16274 RW-data=296 ZI-data=13464`。
+- 相比上一版（Code=32882、RO-data=16274、RW-data=296、ZI-data=12944）：
+  约增加 656 bytes Code、520 bytes ZI-data。ZI 增量主要是 512 B TX ring 和信号量对象。
+- 尚未真机验证。重点测试：开机 AT 流程、长 MQTT 报文、prompt 命令、连续命令、
+  TX 超时、TX ring 满、按键/显示任务延迟。
+
+### 28.3 当前边界
+
+- USART1 日志仍然是同步阻塞发送，后续应改成日志队列 + logger_task。
+- TX ring 满时返回失败，当前 AT 调用点暂时忽略返回值；真机验证后可按状态机需要补日志。
+- TC 之后才能认为最后一个字节真正离开移位寄存器，TXE 只表示 DR 可以继续写。

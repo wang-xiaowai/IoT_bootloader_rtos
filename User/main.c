@@ -136,19 +136,26 @@ static void st7789_task(void *param)
 static void AT_task(void *param)
 {
 	uint32_t events=0;
+	bool run_state_machine=true;
 
 	( void )param;
 
 	for( ;; )
 	{
-		g_tasks[5].func();
+		bool has_message=esp_at_rx_process();
+
 		g_hb_At=xTaskGetTickCount();
 
-		/* USART2 接收中断只负责唤醒；20 ms 超时仅作为状态机定时器和
-		 * 故障恢复的兜底，不是正常响应路径。 */
+		/* 半满通知只负责把字节搬出环形缓冲；没有完整 AT 消息时不要
+		 * 无意义地推进状态机。超时仍要运行一次，以处理定时器和恢复流程。 */
+		if(run_state_machine || has_message)
+		{
+			g_tasks[5].func();
+		}
+
 		events=0;
-		(void)xTaskNotifyWait(0,USART_RX_EVT_BIT,&events,
-		                     pdMS_TO_TICKS(g_tasks[5].interval));
+		run_state_machine=(xTaskNotifyWait(0,USART_RX_EVT_BIT,&events,
+		                                    pdMS_TO_TICKS(g_tasks[5].interval))==pdFALSE);
 	}
 }
 static void moniter_task(void *param)

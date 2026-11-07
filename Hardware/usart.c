@@ -6,13 +6,18 @@
 #include "task.h"
 #include "semphr.h"
 
- #define PRINT_LOCK_WAIT_MS 50
+#define PRINT_LOCK_WAIT_MS 50
 
 static uint8_t g_esp_rx_ring[ESP_RX_RING_SIZE];
 static volatile uint16_t g_esp_rx_head=0U;
 static volatile uint16_t g_esp_rx_tail=0U;
 static volatile uint32_t g_esp_rx_overflow=0U;
 static TaskHandle_t g_esp_rx_task=NULL;
+
+static uint8_t g_esp_tx_ring[ESP_TX_RING_SIZE];
+static volatile uint16_t g_esp_tx_head=0U;
+static volatile uint16_t g_esp_tx_tail=0U;
+static SemaphoreHandle_t g_esp_tx_done=NULL;
 
 usart_t esp_usart={.usart=USART2, .port=GPIOA, .tx_pin=GPIO_Pin_2, .rx_pin=GPIO_Pin_3, .baudrate=115200, .irq=USART2_IRQn};
 usart_t ch340_usart={.usart=USART1, .port=GPIOA, .tx_pin=GPIO_Pin_9, .rx_pin=GPIO_Pin_10, .baudrate=115200, .irq=USART1_IRQn};
@@ -45,6 +50,12 @@ void usart_init(usart_t* x_urt)
 	
 	if(g_print_lock == NULL)
   g_print_lock = xSemaphoreCreateMutex();			//创建互斥锁
+
+	if(x_urt->usart==USART2 && g_esp_tx_done==NULL)
+	{
+		g_esp_tx_done=xSemaphoreCreateBinary();
+		configASSERT(g_esp_tx_done!=NULL);
+	}
 }
 //中断配置
 void usart_interrupt_init(usart_t* x_urt)
@@ -100,12 +111,60 @@ static bool usart_send_string_raw(usart_t* x_urt,const char* string)
 	}
 	return true;
 }
-void usart_send_string(usart_t* x_urt,const char* string)
+
+static bool usart_send_string_async(usart_t* x_urt,const char* string)
 {
-	if(!usart_send_string_raw(x_urt, string))
-  usart_send_string_raw(&ch340_usart, (x_urt->usart == USART2)
-                                        ? "[usart] esp tx fail\n"
-                                        : "[usart] dbg tx fail\n");
+	size_t length;
+	uint16_t used;
+	uint16_t free_space;
+	uint16_t i;
+
+	if(x_urt==NULL || string==NULL || g_esp_tx_done==NULL)
+		return false;
+	if(string[0]=='\0')
+		return true;
+
+	length=strlen(string);
+	taskENTER_CRITICAL();
+	if(g_esp_tx_head!=g_esp_tx_tail)
+	{
+		/* 上一笔发送尚未结束，不能把两条命令混进同一个发送窗口。 */
+		taskEXIT_CRITICAL();
+		return false;
+	}
+	used=(uint16_t)((g_esp_tx_head-g_esp_tx_tail)&(ESP_TX_RING_SIZE-1U));
+	free_space=(uint16_t)((ESP_TX_RING_SIZE-1U)-used);
+	if(length>free_space)
+	{
+		taskEXIT_CRITICAL();
+		return false;
+	}
+	for(i=0U;i<(uint16_t)length;i++)
+	{
+		g_esp_tx_ring[g_esp_tx_head]=(uint8_t)string[i];
+		g_esp_tx_head=(uint16_t)((g_esp_tx_head+1U)&(ESP_TX_RING_SIZE-1U));
+	}
+	taskEXIT_CRITICAL();
+
+	/* 清掉上一轮可能残留的完成信号，再启动新的发送。 */
+	(void)xSemaphoreTake(g_esp_tx_done,0);
+	/* 不直接写 SR 清 TC，避免误清同时到达的 RXNE；首字节写 DR 会清 TC。 */
+	USART_ITConfig(x_urt->usart,USART_IT_TC,DISABLE);
+	USART_ITConfig(x_urt->usart,USART_IT_TXE,ENABLE);
+
+	return xSemaphoreTake(g_esp_tx_done,
+	                       pdMS_TO_TICKS(USART_TX_TIMEOUT_MS))==pdTRUE;
+}
+
+bool usart_send_string(usart_t* x_urt,const char* string)
+{
+	if(x_urt==NULL || string==NULL)
+		return false;
+
+	if(x_urt->usart==USART2)
+		return usart_send_string_async(x_urt,string);
+
+	return usart_send_string_raw(x_urt,string);
 }
 
 void usart_rx_set_notify_task(TaskHandle_t task_handle)
@@ -173,6 +232,30 @@ void USART2_IRQHandler(void)
 	{
 		uint8_t data=(uint8_t)USART_ReceiveData(esp_usart.usart);
 		usart_rx_push_from_isr(data,&woken);
+	}
+
+	if(USART_GetITStatus(esp_usart.usart,USART_IT_TXE))
+	{
+		if(g_esp_tx_tail!=g_esp_tx_head)
+		{
+			USART_SendData(esp_usart.usart,
+			               g_esp_tx_ring[g_esp_tx_tail]);
+			g_esp_tx_tail=(uint16_t)((g_esp_tx_tail+1U)&(ESP_TX_RING_SIZE-1U));
+		}else
+		{
+			/* DR 已排空，接下来等最后一个字节真正移出移位寄存器。 */
+			USART_ITConfig(esp_usart.usart,USART_IT_TXE,DISABLE);
+			USART_ITConfig(esp_usart.usart,USART_IT_TC,ENABLE);
+		}
+	}
+
+	if(USART_GetITStatus(esp_usart.usart,USART_IT_TC))
+	{
+		USART_ITConfig(esp_usart.usart,USART_IT_TC,DISABLE);
+		if(g_esp_tx_done!=NULL)
+		{
+			xSemaphoreGiveFromISR(g_esp_tx_done,&woken);
+		}
 	}
 
 	portYIELD_FROM_ISR(woken);

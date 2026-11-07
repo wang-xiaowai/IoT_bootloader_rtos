@@ -72,6 +72,14 @@ USART2 ISR 不再解析 `OK`、`ERROR`、`>` 或 MQTT 文本；`rxbuf`、`rx_len
 `rx_line_start` 和 `rx_mqtt_flag` 已从硬件层删除。AT 组件内部使用约 1024 B 的响应缓冲
 和 1024 B 的行缓冲；MQTT 下行单缓冲仍保留，但归属 `esp_at.c`。
 
+USART2 发送也改为异步：
+
+- `usart_send_string()` 把命令复制到 512 B TX 环形缓冲；
+- TXE 中断逐字节写入 `USART2->DR`；
+- TX 缓冲排空后等待 TC 中断，表示最后一个字节真正发送完成；
+- TC 中断释放二值信号量，发送任务最多等待 200 ms；
+- USART1 调试串口仍保持同步发送，日志任务化留到后续阶段。
+
 `oled_task` 和 `st7789_task` 使用事件组脏位唤醒：
 
 - 传感器采样、按键事件设置 OLED 脏位；

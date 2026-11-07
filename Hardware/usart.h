@@ -10,7 +10,9 @@
 #include "task.h"
 
 #define ESP_RX_RING_SIZE 512U
+#define ESP_TX_RING_SIZE 512U
 #define USART_RX_EVT_BIT ((uint32_t)0x00000001UL)
+#define USART_TX_TIMEOUT_MS 200U
 
 typedef struct {
 	USART_TypeDef* usart;
@@ -26,7 +28,7 @@ extern usart_t ch340_usart;
 
 void usart_init(usart_t* usart);
 void usart_interrupt_init(usart_t* x_urt);
-void usart_send_string(usart_t* x_urt,const char* string);
+bool usart_send_string(usart_t* x_urt,const char* string);
 void usart_print(const char* string);
 void usart_rx_set_notify_task(TaskHandle_t task_handle);
 bool usart_rx_pop(uint8_t *data);
