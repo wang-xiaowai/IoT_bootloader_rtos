@@ -792,3 +792,58 @@ Application: esp_at state machine + cloud/time queues
   约增加 144 bytes Code；RW+ZI 总内存增加约 520 bytes，主要来自第二个 512 B TX ring。
 - 尚未真机验证。重点测试：USART1 日志发送、USART2 AT 发送、两个串口同时发送、
   logger_task 等待期间 monitor_task 是否持续运行、USART1 TX 完成信号是否稳定。
+
+
+## 31. 2026-11-08 串口实例与日志职责分层
+
+### 31.1 本轮实现
+
+- `Hardware/usart.c/h` 不再定义 `esp_usart` / `ch340_usart` 实例，也不再包含日志队列和 `usart_print`。
+- `bsp/board.c` 定义两个板级串口实例，并提供：
+  - `board_uart_esp()`
+  - `board_uart_log()`
+- `board_init()` 统一完成 USART1/USART2 初始化和中断配置。
+- `Hardware/usart.c` 在 `usart_init()` 中登记 USART1/USART2 上下文，ISR 通过已登记句柄访问对应端口。
+- 新增 `app/log_service.c/h`，日志队列、`usart_print()`、`log_task()` 和日志丢弃计数全部迁入日志服务。
+- `bsp/esp_at.c` 通过 `board_uart_esp()` 获取 ESP 串口句柄，不再调用 `usart_init()` 或 `usart_interrupt_init()`。
+- `User/main.c` 创建 `log_task()`，不再直接引用 USART 驱动内部的日志任务。
+- Keil 工程已加入 `app/log_service.c/h`。
+
+### 31.2 分层结果
+
+```text
+board.c
+  -> 定义板级 UART 实例和引脚/IRQ
+  -> 初始化 USART1/USART2
+
+Hardware/usart.c
+  -> 通用 USART 驱动
+  -> RX/TX ring
+  -> USART1/2 中断上下文登记
+
+app/log_service.c
+  -> 日志队列
+  -> logger_task
+  -> usart_print
+
+bsp/esp_at.c
+  -> AT 协议和状态机
+  -> 通过 board_uart_esp() 使用 USART2
+```
+
+### 31.3 构建验证
+
+- 使用 `UV4 -b` 构建 `Target_AC6`：0 Error、0 Warning。
+- 当前 Program Size：
+  `Code=33978 RO-data=16274 RW-data=1336 ZI-data=12968`。
+- 相比上一版（Code=33790、RO-data=16274、RW-data=1336、ZI-data=12952）：
+  约增加 188 bytes Code、16 bytes ZI-data。
+- 尚未真机验证。重点测试：USART1 日志、USART2 AT、双串口同时发送、启动阶段日志、
+  logger_task 被阻塞时 monitor_task 是否持续运行。
+
+### 31.4 当前边界
+
+- USART2 RX ring 仍由通用驱动层持有，尚未抽象成多端口 RX 上下文。
+- 日志队列和 logger_task 已移到服务层，但 `usart_print()` 名字沿用，调用点无需改。
+- 两个串口共用发送算法，不共用 TX ring 或完成信号量。
+- 日志队列仍是 6 条、96 B 的有界队列。

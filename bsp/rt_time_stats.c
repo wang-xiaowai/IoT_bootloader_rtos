@@ -3,6 +3,7 @@
 #include "task.h"
 #include <stdio.h>
 #include "usart.h"
+#include "log_service.h"
 #include "rt_time_stats.h"
 /*
  * 运行时统计时基：TIM2。

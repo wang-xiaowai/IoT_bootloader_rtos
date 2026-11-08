@@ -1,6 +1,7 @@
 #include "stm32f10x.h"
 #include "stdbool.h"
 #include "usart.h"
+#include "log_service.h"
 #include "Delay.h"
 #include "OLED_Font.h"
 

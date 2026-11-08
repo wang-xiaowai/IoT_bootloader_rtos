@@ -830,6 +830,16 @@
               <FilePath>.\app\mloop.c</FilePath>
             </File>
             <File>
+              <FileName>log_service.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\app\log_service.c</FilePath>
+            </File>
+            <File>
+              <FileName>log_service.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>.\app\log_service.h</FilePath>
+            </File>
+            <File>
               <FileName>mloop.h</FileName>
               <FileType>5</FileType>
               <FilePath>.\app\mloop.h</FilePath>
@@ -1761,6 +1771,16 @@
               <FileName>mloop.c</FileName>
               <FileType>1</FileType>
               <FilePath>.\app\mloop.c</FilePath>
+            </File>
+            <File>
+              <FileName>log_service.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\app\log_service.c</FilePath>
+            </File>
+            <File>
+              <FileName>log_service.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>.\app\log_service.h</FilePath>
             </File>
             <File>
               <FileName>mloop.h</FileName>

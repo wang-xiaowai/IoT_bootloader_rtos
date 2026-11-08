@@ -6,30 +6,28 @@
 #include "task.h"
 #include "semphr.h"
 
-#define LOG_QUEUE_LENGTH 6U
-#define LOG_MESSAGE_MAX 96U
-
-typedef struct
-{
-	uint16_t length;
-	char text[LOG_MESSAGE_MAX];
-}log_message_t;
-
 static uint8_t g_esp_rx_ring[ESP_RX_RING_SIZE];
 static volatile uint16_t g_esp_rx_head=0U;
 static volatile uint16_t g_esp_rx_tail=0U;
 static volatile uint32_t g_esp_rx_overflow=0U;
 static TaskHandle_t g_esp_rx_task=NULL;
 
-static QueueHandle_t g_log_queue=NULL;
-static volatile uint32_t g_log_drop_count=0U;
+static usart_t *g_usart1_ctx=NULL;
+static usart_t *g_usart2_ctx=NULL;
 
-usart_t esp_usart={.usart=USART2, .port=GPIOA, .tx_pin=GPIO_Pin_2, .rx_pin=GPIO_Pin_3, .baudrate=115200, .irq=USART2_IRQn};
-usart_t ch340_usart={.usart=USART1, .port=GPIOA, .tx_pin=GPIO_Pin_9, .rx_pin=GPIO_Pin_10, .baudrate=115200, .irq=USART1_IRQn};
+static void usart_register_context(usart_t *x_urt)
+{
+	if(x_urt->usart==USART1)
+		g_usart1_ctx=x_urt;
+	else if(x_urt->usart==USART2)
+		g_usart2_ctx=x_urt;
+}
 
 
 void usart_init(usart_t* x_urt)
 {
+	usart_register_context(x_urt);
+
 	GPIO_InitTypeDef gpio;
 	gpio.GPIO_Mode = GPIO_Mode_AF_PP;		//推挽输出，外设主动设置高低电平，驱动能力强
 	gpio.GPIO_Pin = x_urt->tx_pin;
@@ -52,12 +50,6 @@ void usart_init(usart_t* x_urt)
 	
 	USART_Cmd(x_urt->usart,ENABLE);
 	
-	if(x_urt->usart==USART1 && g_log_queue==NULL)
-	{
-		g_log_queue=xQueueCreate(LOG_QUEUE_LENGTH,sizeof(log_message_t));
-		configASSERT(g_log_queue!=NULL);
-	}
-
 	if(x_urt->tx_done==NULL)
 	{
 		x_urt->tx_done=xSemaphoreCreateBinary();
@@ -272,64 +264,25 @@ void USART2_IRQHandler(void)
 {
 	BaseType_t woken=pdFALSE;
 
-	if(USART_GetITStatus(esp_usart.usart,USART_IT_RXNE))
+	if(g_usart2_ctx!=NULL)
 	{
-		uint8_t data=(uint8_t)USART_ReceiveData(esp_usart.usart);
-		usart_rx_push_from_isr(data,&woken);
+		if(USART_GetITStatus(g_usart2_ctx->usart,USART_IT_RXNE))
+		{
+			uint8_t data=(uint8_t)USART_ReceiveData(g_usart2_ctx->usart);
+			usart_rx_push_from_isr(data,&woken);
+		}
+		usart_tx_irq_handler(g_usart2_ctx,&woken);
 	}
 
-	usart_tx_irq_handler(&esp_usart,&woken);
 	portYIELD_FROM_ISR(woken);
 }
 
 void USART1_IRQHandler(void)
 {
 	BaseType_t woken=pdFALSE;
-	usart_tx_irq_handler(&ch340_usart,&woken);
+
+	if(g_usart1_ctx!=NULL)
+		usart_tx_irq_handler(g_usart1_ctx,&woken);
+
 	portYIELD_FROM_ISR(woken);
-}
-
-// 把日志复制到有界队列；真正发送由低优先级 logger_task 执行。
-void usart_print(const char* string)
-{
-	log_message_t message;
-	size_t length;
-
-	if(string==NULL)
-		return;
-
-	if(g_log_queue==NULL)
-	{
-		(void)usart_send_string(&ch340_usart,string);
-		return;
-	}
-
-	length=strlen(string);
-	if(length>=(size_t)LOG_MESSAGE_MAX)
-		length=LOG_MESSAGE_MAX-1U;
-	message.length=(uint16_t)length;
-	memcpy(message.text,string,length);
-	message.text[length]='\0';
-
-	if(xQueueSend(g_log_queue,&message,0)!=pdPASS)
-		g_log_drop_count++;
-}
-
-void usart_logger_task(void *param)
-{
-	log_message_t message;
-
-	( void )param;
-	for( ;; )
-	{
-		if(xQueueReceive(g_log_queue,&message,portMAX_DELAY)==pdPASS)
-		{
-			(void)usart_send_string(&ch340_usart,message.text);
-		}
-	}
-}
-
-uint32_t usart_log_drop_count(void)
-{
-	return g_log_drop_count;
 }

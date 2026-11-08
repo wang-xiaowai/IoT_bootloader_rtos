@@ -83,6 +83,13 @@ USART2 发送也改为异步：
 - `usart_print()` 只把日志复制到 6 条消息的有界队列，队列满时丢弃并计数；
 - `logger_task` 等待 USART1 TX 完成信号量时进入 Blocked，monitor_task 可以继续运行。
 
+串口实例和职责边界：
+
+- `bsp/board.c` 定义 USART1/USART2 的引脚、IRQ 和实例，并负责两个串口初始化；
+- `Hardware/usart.c` 只实现通用 USART 驱动；
+- `app/log_service.c` 负责日志队列、丢弃计数和 logger_task；
+- `bsp/esp_at.c` 通过 `board_uart_esp()` 获取 AT 串口句柄，不再初始化 USART。
+
 `oled_task` 和 `st7789_task` 使用事件组脏位唤醒：
 
 - 传感器采样、按键事件设置 OLED 脏位；

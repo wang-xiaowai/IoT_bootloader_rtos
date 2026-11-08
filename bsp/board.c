@@ -8,6 +8,7 @@
 #include "esp_at.h"
 #include "dht11.h"
 #include "watch_dog.h"
+#include "log_service.h"
 #include "misc.h"		/* NVIC_PriorityGroupConfig() */
 
 #define DEBUG 0
@@ -18,6 +19,19 @@
  * Phase D re-arms it together with the per-task heartbeat bits.
  */
 #define WATCH_DOG_ENABLE 1
+
+static usart_t g_esp_usart={.usart=USART2, .port=GPIOA, .tx_pin=GPIO_Pin_2, .rx_pin=GPIO_Pin_3, .baudrate=115200, .irq=USART2_IRQn};
+static usart_t g_log_usart={.usart=USART1, .port=GPIOA, .tx_pin=GPIO_Pin_9, .rx_pin=GPIO_Pin_10, .baudrate=115200, .irq=USART1_IRQn};
+
+usart_t *board_uart_esp(void)
+{
+	return &g_esp_usart;
+}
+
+usart_t *board_uart_log(void)
+{
+	return &g_log_usart;
+}
 
 void board_lowlevel_init(void)
 {
@@ -63,8 +77,15 @@ void board_lowlevel_init(void)
 
 void board_init(void)
 {
-	usart_init(&ch340_usart);
-	usart_tx_interrupt_init(&ch340_usart);
+	usart_t *log_uart=board_uart_log();
+	usart_t *esp_uart=board_uart_esp();
+
+	usart_init(log_uart);
+	usart_tx_interrupt_init(log_uart);
+	usart_init(esp_uart);
+	usart_interrupt_init(esp_uart);
+
+	log_service_init();
 	#if(WATCH_DOG_ENABLE)
 	watch_dog_init();				//程序定期喂狗，调试时记得把这任务关了
 	#endif

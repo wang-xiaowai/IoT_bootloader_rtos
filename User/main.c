@@ -9,6 +9,7 @@
 #include "watch_dog.h"
 #include "esp_at.h"
 #include "app_events.h"
+#include "log_service.h"
 
 /*
  * RTOS 版入口：初始化外设 -> 建 7 个任务 -> 把控制权交给调度器。
@@ -231,7 +232,7 @@ static void task_creat(void)
 		 xTaskCreate(st7789_task, "st7789_task", 128, 0, 3, &g_task_handles[4]) != pdPASS ||
 		 xTaskCreate(AT_task, "AT_task", 160, 0, 4, &g_task_handles[5]) != pdPASS   ||
 		 xTaskCreate(moniter_task, "dog_task", 96, 0, 0, &g_task_handles[6]) != pdPASS ||
-		 xTaskCreate(usart_logger_task, "logger_task", 128, 0, 1, &g_task_handles[7]) != pdPASS)
+		 xTaskCreate(log_task, "logger_task", 128, 0, 1, &g_task_handles[7]) != pdPASS)
 	{
 		/* 堆不够：vApplicationMallocFailedHook() 会先撞上并停住。 */
 		for( ;; )

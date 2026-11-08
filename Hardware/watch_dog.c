@@ -1,5 +1,6 @@
 #include "watch_dog.h"
 #include "usart.h"
+#include "log_service.h"
 
 #define IWDG_SYNC_TIMEOUT 100000000UL
 

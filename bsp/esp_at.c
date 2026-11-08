@@ -7,6 +7,8 @@
 #include "queue.h"
 #include "secrets.h"
 #include "app_events.h"
+#include "board.h"
+#include "log_service.h"
 
 #define ESP_EVT_MQTT_DISCONNECTED  "+MQTTDISCONNECTED"
 
@@ -55,6 +57,7 @@ static void esp_at_set_wifi_state(wifi_state_t state)
 static QueueHandle_t g_cloud_queue=NULL;
 static QueueHandle_t g_time_queue=NULL;
 static QueueHandle_t g_event_queue=NULL;
+static usart_t *g_esp_uart=NULL;
 
 /* 以下状态全部归 AT 任务所有，USART2 ISR 不直接访问。 */
 static uint32_t g_at_events=0;
@@ -188,8 +191,10 @@ static periodic_command_t g_periodic_check_flow[]={
 void esp_at_init(void)
 {
 	uint32_t i;
-	usart_init(&esp_usart);
-	
+
+	g_esp_uart=board_uart_esp();
+	configASSERT(g_esp_uart!=NULL);
+
 	g_cloud_queue=xQueueCreate(1,sizeof(esp_cloud_t));
 	g_time_queue=xQueueCreate(1,sizeof(esp_time_t));
 	g_event_queue=xQueueCreate(8,sizeof(esp_event_t));
@@ -199,7 +204,6 @@ void esp_at_init(void)
 		usart_print("queue creat err\n");
 	}
 	
-	usart_interrupt_init(&esp_usart);
 	/*
 	 * 将上次运行时间回拨一个周期，使启动流程完成后的第一轮立即到期，开机联网后立刻查询一次时间跟天气信息。
 	 * 不然要等5分钟，天气信息才会显示出来。
@@ -263,7 +267,7 @@ static bool esp_at_parse_wifi_state(void)
 static void esp_at_reconnect_wifi(void)
 {
 	clear_at_response_events();
-	usart_send_string(&esp_usart,g_flow[3].cmd);
+	usart_send_string(g_esp_uart,g_flow[3].cmd);
 }
 /*
  * 解析 AT+MQTTCONN? 返回的 LinkID 0 状态。
@@ -602,7 +606,7 @@ static void esp_at_ack_mqtt_set(const char* id)
 	static char cmd[256];
 	sprintf(cmd, "AT+MQTTPUB=0,\"%s\",\"%s\",0,0\r\n", ack_topic, ack_payload);
 	clear_at_response_events();
-	usart_send_string(&esp_usart, cmd);
+	usart_send_string(g_esp_uart, cmd);
 }
 /*
 esp回应消息判断
@@ -773,7 +777,7 @@ static bool run_mqtt_recovery(void)
 			if(g_wifi_sate!=WIFI_STATE_CONNECTED || (int32_t)(xTaskGetTickCount()-g_mqtt_retry_at)<0)
 				return false;
 			mqtt_clear_command_flags();
-			usart_send_string(&esp_usart,"AT+MQTTCONN?\r\n");
+			usart_send_string(g_esp_uart,"AT+MQTTCONN?\r\n");
 			g_wait_start=xTaskGetTickCount();
 			g_mqtt_recovery_state=MQTT_REC_QUERY_ACK;
 			return true;
@@ -798,7 +802,7 @@ static bool run_mqtt_recovery(void)
 				{
 					/* MQTT链路已恢复，但没有确认订阅，只补发订阅命令。 */
 					mqtt_clear_command_flags();
-					usart_send_string(&esp_usart,g_flow[BOOT_STEP_MQTT_SUBSCRIBE].cmd);
+					usart_send_string(g_esp_uart,g_flow[BOOT_STEP_MQTT_SUBSCRIBE].cmd);
 					g_wait_start=xTaskGetTickCount();
 					g_mqtt_recovery_state=MQTT_REC_SUBSCRIBE_ACK;
 				}
@@ -858,7 +862,7 @@ static bool run_mqtt_recovery(void)
 				return false;
 			command=&g_flow[g_step];
 			mqtt_clear_command_flags();
-			usart_send_string(&esp_usart,command->cmd);
+			usart_send_string(g_esp_uart,command->cmd);
 			g_wait_start=xTaskGetTickCount();
 			g_mqtt_recovery_state=MQTT_REC_REBUILD_ACK;
 			return true;
@@ -914,7 +918,7 @@ static void run_boot_flow(void)
 		{
 			case AT_SEND:
 				clear_at_response_events();
-				usart_send_string(&esp_usart,g_flow[g_step].cmd);		//发命令
+				usart_send_string(g_esp_uart,g_flow[g_step].cmd);		//发命令
 				g_wait_start=xTaskGetTickCount();					//开始计算时间
 				g_state=AT_WAIT_ACK;										//切换状态
 				static char buf[20];
@@ -1171,7 +1175,7 @@ void AT_flow_task(void)
 			if(!esp_at_build_mqtt_report())continue;	//没有有效DHT11数据时跳过
 		}
 		clear_at_response_events();
-		usart_send_string(&esp_usart,p->cmd);			
+		usart_send_string(g_esp_uart,p->cmd);
 		g_wait_start=xTaskGetTickCount();			//发完命令开始等待的时间，用于计算命令响应超时，而不是多久发一次命令
 		active_idx=i;
 		static char buf[30];

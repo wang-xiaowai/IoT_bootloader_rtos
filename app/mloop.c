@@ -7,6 +7,7 @@
 #include "oled.h"
 #include "st7789.h"
 #include "usart.h"
+#include "log_service.h"
 #include "esp_at.h"
 #include "font_8x16.h"
 #include "font_16x32.h"

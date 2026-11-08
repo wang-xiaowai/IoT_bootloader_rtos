@@ -1,6 +1,7 @@
 #include "stm32f10x.h"
 #include "dht11.h"
 #include "usart.h"
+#include "log_service.h"
 #include "Delay.h"
 #include "stdbool.h"
 #include "FreeRTOS.h"

@@ -3,6 +3,7 @@
 #include "stdbool.h"
 #include "stdio.h"
 #include "usart.h"
+#include "log_service.h"
 #include "Delay.h"
 
 /* ST7789 pin definitions */
