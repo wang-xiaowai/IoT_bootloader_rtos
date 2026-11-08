@@ -847,3 +847,52 @@ bsp/esp_at.c
 - 日志队列和 logger_task 已移到服务层，但 `usart_print()` 名字沿用，调用点无需改。
 - 两个串口共用发送算法，不共用 TX ring 或完成信号量。
 - 日志队列仍是 6 条、96 B 的有界队列。
+
+
+## 32. 2026-11-08 传感器数据所有权统一
+
+### 32.1 本轮实现
+
+- 新增 `app/sensor_service.c/h`。
+- `sensor_sample_t` 和单元素传感器邮箱从 `app/mloop.h`、`User/main.c` 迁入服务层。
+- 提供：
+  - `sensor_service_init()`
+  - `sensor_publish()`
+  - `sensor_get_latest()`
+- `dht11_task` 只发布完整传感器快照，不再直接调用 AT 模块。
+- OLED、ST7789 和 AT 模块统一通过 `sensor_get_latest()` 获取数据。
+- 删除 AT 模块内部的 `g_mqtt_temperature`、`g_mqtt_humidity`、
+  `g_mqtt_sensor_valid` 和 `esp_at_mqtt_update_sensor()`。
+- MQTT 报文构建现在读取同一份 `sensor_sample_t` 快照。
+
+### 32.2 数据流
+
+```text
+DHT11 task
+  -> sensor_publish(sample)
+
+sensor_service
+  -> 单元素 Queue / xQueueOverwrite / xQueuePeek
+
+OLED task
+ST7789 task
+AT task
+  -> sensor_get_latest(sample)
+```
+
+### 32.3 构建验证
+
+- 使用 `UV4 -b` 构建 `Target_AC6`：0 Error、0 Warning。
+- 当前 Program Size：
+  `Code=34014 RO-data=16262 RW-data=1336 ZI-data=12960`。
+- 相比串口分层后（Code=33978、RO-data=16274、RW-data=1336、ZI-data=12968）：
+  约增加 36 bytes Code，RO/ZI 小幅下降。
+- Keil 工程已加入 `app/sensor_service.c/h`。
+- 尚未真机验证。重点测试：DHT11 采样后 OLED/TFT/MQTT 数据一致性、
+  无效样本处理、传感器队列初始化和 MQTT 上报内容。
+
+### 32.4 下一步边界
+
+- `g_wifi_sate`、`g_matt_set_ota_led_state` 和 key 事件仍由跨模块全局状态提供。
+- 可继续拆分为 system state / event service。
+- 传感器服务目前仍是单生产者、多消费者 peek 模式，适用于“只关心最新值”的场景。

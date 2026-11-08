@@ -16,8 +16,7 @@
 #include "weather_icons.h"
 #include "rt_time_stats.h"
 #include "app_events.h"
-
-QueueHandle_t g_sensor_queue = NULL;
+#include "sensor_service.h"
 
 #define DASH_TOP_BG       0x08A3U
 #define DASH_INDOOR_BG    0x612CU
@@ -346,17 +345,8 @@ static void dht11_task(void)
 	sample.valid=dht11_read_frame(&sample.temperature,&sample.humidity);
 	sample.sample_tick = xTaskGetTickCount();
 
-	xQueueOverwrite(g_sensor_queue, &sample);
+	(void)sensor_publish(&sample);
 	app_events_set(APP_EVT_OLED_DIRTY|APP_EVT_TFT_DIRTY);
-	if(sample.valid!=pdFALSE)
-	{
-		/* 只把完整的新数据交给AT模块，真正发送仍由唯一AT状态机调度。 */
-		esp_at_mqtt_update_sensor(1U,(int16_t)sample.temperature,(uint16_t)sample.humidity);
-	}
-	else
-	{
-		esp_at_mqtt_update_sensor(0U,0,0U);
-	}
 }
 
 static void oled_task(void)
@@ -377,7 +367,7 @@ static void oled_task(void)
 	int temp_value = 0;
 	unsigned int humi_value = 0U;
 
-	has_sample = xQueuePeek(g_sensor_queue,&sample,0);
+	has_sample = sensor_get_latest(&sample);
 
 	sensor_valid = ((has_sample == pdPASS) &&(sample.valid != pdFALSE))?1U:0U;
 
@@ -493,7 +483,7 @@ static void st7789_task(void)
 	uint16_t temp_value = 0U;
 	uint16_t humi_value = 0U;
 
-	has_sample = xQueuePeek(g_sensor_queue,&sample,0);
+	has_sample = sensor_get_latest(&sample);
 
 	sensor_valid = ((has_sample == pdPASS)&&(sample.valid != pdFALSE))? 1U:0U;
 

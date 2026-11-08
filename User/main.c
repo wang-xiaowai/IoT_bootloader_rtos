@@ -10,6 +10,7 @@
 #include "esp_at.h"
 #include "app_events.h"
 #include "log_service.h"
+#include "sensor_service.h"
 
 /*
  * RTOS 版入口：初始化外设 -> 建 7 个任务 -> 把控制权交给调度器。
@@ -263,9 +264,7 @@ int main()
 	app_events_init();
 	app_events_set(APP_EVT_OLED_DIRTY|APP_EVT_TFT_DIRTY);
 
-	g_sensor_queue = xQueueCreate(1,sizeof(sensor_sample_t));
-
-	configASSERT(g_sensor_queue != NULL);
+	sensor_service_init();
 	task_creat();
 	vTaskStartScheduler();
 

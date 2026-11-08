@@ -55,7 +55,6 @@ bool esp_at_get_cloud(esp_cloud_t *out);
 bool esp_at_get_time(esp_time_t *out);
 void esp_at_post_event(const char* line,uint16_t len);
 bool esp_at_rx_process(void);
-void esp_at_mqtt_update_sensor(uint8_t valid,int16_t temperature,uint16_t humidity);
 void AT_flow_task(void);
 
 #endif

@@ -9,6 +9,7 @@
 #include "app_events.h"
 #include "board.h"
 #include "log_service.h"
+#include "sensor_service.h"
 
 #define ESP_EVT_MQTT_DISCONNECTED  "+MQTTDISCONNECTED"
 
@@ -136,34 +137,23 @@ typedef struct{
 #define MQTT_REPORT_COMMAND_SIZE 256U
 
 static char g_mqtt_report_cmd[MQTT_REPORT_COMMAND_SIZE];
-static int16_t g_mqtt_temperature=0;
-static uint16_t g_mqtt_humidity=0;
-static uint8_t g_mqtt_sensor_valid=0;
-uint16_t g_matt_set_ota_led_state;
+uint16_t g_matt_set_ota_led_state=0;
 static uint8_t g_mqtt_disc_evt=0U;
 static uint32_t g_wifi_evt_at=0U;      /* 最近一条 WiFi 异步事件到达的时刻 */
-/*
- * DHT11任务只更新最新数据，不直接发送串口，避免和时间、天气命令争用USART2。
- */
-void esp_at_mqtt_update_sensor(uint8_t valid,int16_t temperature,uint16_t humidity)
-{
-	if(!valid || temperature<-40 || temperature>80 || humidity>100U)
-	{
-		g_mqtt_sensor_valid=0U;
-		return;
-	}
-	g_mqtt_temperature=temperature;
-	g_mqtt_humidity=humidity;
-	g_mqtt_sensor_valid=1U;
-}
 
 /* 将最新温湿度拼成OneNET OneJSON属性上报命令。 */
 static bool esp_at_build_mqtt_report(void)
 {
 	static uint32_t g_mqtt_message_id=1U;
+	sensor_sample_t sample;
 	int length;
 	uint32_t message_id;
-	if(!g_mqtt_sensor_valid)return false;
+
+	if(sensor_get_latest(&sample)!=pdPASS || sample.valid==pdFALSE)
+		return false;
+	if(sample.temperature<-40.0f || sample.temperature>80.0f ||
+	   sample.humidity<0.0f || sample.humidity>100.0f)
+		return false;
 
 	message_id=g_mqtt_message_id++;
 	if(g_mqtt_message_id==0U)g_mqtt_message_id=1U;
@@ -172,7 +162,7 @@ static bool esp_at_build_mqtt_report(void)
 		"\"{\\\"id\\\":\\\"%lu\\\"\\,\\\"version\\\":\\\"1.0\\\"\\,"
 		"\\\"params\\\":{\\\"temperature\\\":{\\\"value\\\":%d.0}\\,"
 		"\\\"humidi\\\":{\\\"value\\\":%u.0}}}\",0,0\r\n",
-		(unsigned long)message_id,(int)g_mqtt_temperature,(unsigned int)g_mqtt_humidity);
+		(unsigned long)message_id,(int)sample.temperature,(unsigned int)sample.humidity);
 	return length>0 && (uint32_t)length<sizeof(g_mqtt_report_cmd);
 }
 
@@ -210,7 +200,9 @@ void esp_at_init(void)
 	 * 各命令仍由唯一AT状态机按表中顺序串行执行，不会同时占用USART。
 	 */
 	for(i=0;i<PERIOIDC_COUNT;i++)
+	{
 		g_periodic_check_flow[i].last_run=xTaskGetTickCount()-g_periodic_check_flow[i].interval_ms;
+	}
 }
 /*，
 解析时间信息，显示当前的小时，分钟

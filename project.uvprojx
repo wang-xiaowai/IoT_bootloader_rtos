@@ -840,6 +840,16 @@
               <FilePath>.\app\log_service.h</FilePath>
             </File>
             <File>
+              <FileName>sensor_service.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\app\sensor_service.c</FilePath>
+            </File>
+            <File>
+              <FileName>sensor_service.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>.\app\sensor_service.h</FilePath>
+            </File>
+            <File>
               <FileName>mloop.h</FileName>
               <FileType>5</FileType>
               <FilePath>.\app\mloop.h</FilePath>
@@ -1781,6 +1791,16 @@
               <FileName>log_service.h</FileName>
               <FileType>5</FileType>
               <FilePath>.\app\log_service.h</FilePath>
+            </File>
+            <File>
+              <FileName>sensor_service.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\app\sensor_service.c</FilePath>
+            </File>
+            <File>
+              <FileName>sensor_service.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>.\app\sensor_service.h</FilePath>
             </File>
             <File>
               <FileName>mloop.h</FileName>

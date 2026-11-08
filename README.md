@@ -90,6 +90,12 @@ USART2 发送也改为异步：
 - `app/log_service.c` 负责日志队列、丢弃计数和 logger_task；
 - `bsp/esp_at.c` 通过 `board_uart_esp()` 获取 AT 串口句柄，不再初始化 USART。
 
+传感器数据统一由 `app/sensor_service.c` 管理：
+
+- `dht11_task` 只调用 `sensor_publish()` 发布完整快照；
+- OLED、ST7789 和 AT 模块都通过 `sensor_get_latest()` 读取同一份快照；
+- AT 模块不再维护单独的 MQTT 温湿度全局变量，MQTT 报文直接读取传感器服务。
+
 `oled_task` 和 `st7789_task` 使用事件组脏位唤醒：
 
 - 传感器采样、按键事件设置 OLED 脏位；
