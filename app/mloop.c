@@ -17,6 +17,7 @@
 #include "rt_time_stats.h"
 #include "app_events.h"
 #include "sensor_service.h"
+#include "system_state.h"
 
 #define DASH_TOP_BG       0x08A3U
 #define DASH_INDOOR_BG    0x612CU
@@ -274,9 +275,10 @@ static void dashboard_draw_weather_static(void)
 void led_task(void)
 {
 	static uint16_t ota_led_last_state=0;
-	if(g_matt_set_ota_led_state != ota_led_last_state)
+	uint16_t ota_led_state=system_state_get_ota_led();
+	if(ota_led_state != ota_led_last_state)
 	{
-		if(g_matt_set_ota_led_state)
+		if(ota_led_state)
 		{
 			led_on(&led_net);
 			usart_print("OTA_LED_on\n");
@@ -285,10 +287,10 @@ void led_task(void)
 			led_off(&led_net);
 			usart_print("OTA_LED_0ff\n");
 		}
-		ota_led_last_state=g_matt_set_ota_led_state;
+		ota_led_last_state=ota_led_state;
 	}
 	static uint8_t last_wifi_connected=0xFFU;		//记录上一次wifi连接状态			这样子不用每次都点灯，只有变化才会点一次
-	uint8_t wifi_connected=(g_wifi_sate == WIFI_STATE_CONNECTED) ? 1:0;
+	uint8_t wifi_connected=(system_state_get_wifi() == WIFI_STATE_CONNECTED) ? 1:0;
 	if(wifi_connected != last_wifi_connected)
 	{
 		if(wifi_connected)		//只有连接wifi，用户灯才灭
@@ -470,7 +472,7 @@ static void st7789_task(void)
 	static uint16_t last_temp_value=0xFFFFU,last_humi_value=0xFFFFU;
 	static uint32_t last_weather_update=0xFFFFFFFFU;
 	static char last_clock_text[6]={0};  		/* 保存上次实际画到彩屏的“HH:MM” */
-	uint8_t wifi_connected=(g_wifi_sate==WIFI_STATE_CONNECTED) ? 1U:0U;
+	uint8_t wifi_connected=(system_state_get_wifi()==WIFI_STATE_CONNECTED) ? 1U:0U;
 	uint8_t month=dashboard_month_number(now.month);
 	uint8_t time_valid=(now.year!=0U && month!=0U) ? 1U:0U;
 	char text[16];

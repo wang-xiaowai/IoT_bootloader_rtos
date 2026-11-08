@@ -18,15 +18,6 @@ typedef struct{
 	uint16_t year;
 }esp_time_t;
 
-//wifi连接状态，决定后面的天气，时间，mqtt的连接读取问题
-typedef enum{
-	WIFI_STATE_NONE=0,					//ESP32 station 尚未进行任何 Wi-Fi 连接
-	WIFI_STATE_NO_IP=1,   			// 已连接AP，但还没有获取IPv4地址
-	WIFI_STATE_CONNECTED=2,			//ESP32 station 已经连接上 AP，并已经获取到 IPv4 地址
-	WIFI_STATE_CONNECTING=3,   	// 正在连接或重连
-	WIFI_STATE_DISCONNECT=4,		//ESP32 station 处于 Wi-Fi 断开状态
-}wifi_state_t;
-
 typedef enum{
 	ESP_CITY_UNKNOWN=0,
 	ESP_CITY_MAOMING,
@@ -46,9 +37,6 @@ typedef struct{
 	uint16_t len;			/* 实际字节数，不含结束符 */
 	char line[62];		/* 留 1 字节给 '\0'，整个元素 64 字节 */
 }esp_event_t;
-
-extern uint16_t g_matt_set_ota_led_state;
-extern wifi_state_t g_wifi_sate;
 
 void esp_at_init(void);
 bool esp_at_get_cloud(esp_cloud_t *out);

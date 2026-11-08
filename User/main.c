@@ -11,6 +11,7 @@
 #include "app_events.h"
 #include "log_service.h"
 #include "sensor_service.h"
+#include "system_state.h"
 
 /*
  * RTOS 版入口：初始化外设 -> 建 7 个任务 -> 把控制权交给调度器。
@@ -259,6 +260,7 @@ void dump_stack_watermark(void)
 int main()
 {
 	board_lowlevel_init();
+	system_state_init();
 	board_init();
 
 	app_events_init();

@@ -10,6 +10,7 @@
 #include "board.h"
 #include "log_service.h"
 #include "sensor_service.h"
+#include "system_state.h"
 
 #define ESP_EVT_MQTT_DISCONNECTED  "+MQTTDISCONNECTED"
 
@@ -44,13 +45,10 @@ typedef struct{
 	at_ack_t ack;
 }boot_command_t;
 
-wifi_state_t g_wifi_sate=WIFI_STATE_NONE;		
-
 static void esp_at_set_wifi_state(wifi_state_t state)
 {
-	if(g_wifi_sate!=state)
+	if(system_state_set_wifi(state))
 	{
-		g_wifi_sate=state;
 		app_events_set(APP_EVT_TFT_DIRTY);
 	}
 }
@@ -137,7 +135,6 @@ typedef struct{
 #define MQTT_REPORT_COMMAND_SIZE 256U
 
 static char g_mqtt_report_cmd[MQTT_REPORT_COMMAND_SIZE];
-uint16_t g_matt_set_ota_led_state=0;
 static uint8_t g_mqtt_disc_evt=0U;
 static uint32_t g_wifi_evt_at=0U;      /* 最近一条 WiFi 异步事件到达的时刻 */
 
@@ -766,7 +763,7 @@ static bool run_mqtt_recovery(void)
 
 		case MQTT_REC_QUERY_DELAY:
 			/* 有符号差值判断截止时间，xTaskGetTickCount()回绕后仍然有效。 */
-			if(g_wifi_sate!=WIFI_STATE_CONNECTED || (int32_t)(xTaskGetTickCount()-g_mqtt_retry_at)<0)
+			if(system_state_get_wifi()!=WIFI_STATE_CONNECTED || (int32_t)(xTaskGetTickCount()-g_mqtt_retry_at)<0)
 				return false;
 			mqtt_clear_command_flags();
 			usart_send_string(g_esp_uart,"AT+MQTTCONN?\r\n");
@@ -850,7 +847,7 @@ static bool run_mqtt_recovery(void)
 			return true;
 
 		case MQTT_REC_REBUILD_DELAY:
-			if(g_wifi_sate!=WIFI_STATE_CONNECTED || (int32_t)(xTaskGetTickCount()-g_mqtt_retry_at)<0)
+			if(system_state_get_wifi()!=WIFI_STATE_CONNECTED || (int32_t)(xTaskGetTickCount()-g_mqtt_retry_at)<0)
 				return false;
 			command=&g_flow[g_step];
 			mqtt_clear_command_flags();
@@ -952,7 +949,7 @@ static void run_active_periodic(void)
 		usart_print("ok\n");
 		if(finished_idx==(int8_t)PERIODIC_WIFI_STATE_INDEX)
 		{
-			if(g_wifi_sate!=WIFI_STATE_CONNECTED)
+			if(system_state_get_wifi()!=WIFI_STATE_CONNECTED)
 				mqtt_recovery_request();
 			else if(!g_mqtt_ready)
 				mqtt_recovery_request();
@@ -986,12 +983,15 @@ static bool parse_mqtt_set_state_flag=0;		//1解析成功
 
 static bool run_pc_push_mqtt(void)
 {
+	uint16_t ota_led_state=system_state_get_ota_led();
+
 	/* MQTT订阅,没有任务占用串口，处理pc下发命令 */
 	if(g_mqtt_event_ready)
 	{
 		
-		if(esp_at_parse_mqtt_set(id_str,&g_matt_set_ota_led_state))	//下发命令解析成功，设备端可以响应了
+		if(esp_at_parse_mqtt_set(id_str,&ota_led_state))	//下发命令解析成功，设备端可以响应了
 		{
+			system_state_set_ota_led(ota_led_state);
 			g_mqtt_event_ready=0;
 			return true;
 		}
@@ -1029,7 +1029,7 @@ static bool run_exception_condition(void)
 		return true;				//等ack期间不发命令
 	}
 	
-	if(g_wifi_sate!=WIFI_STATE_CONNECTED && g_wifi_sate!=WIFI_STATE_CONNECTING)		//wifi状态非连接&&也不在重连状态
+	if(system_state_get_wifi()!=WIFI_STATE_CONNECTED && system_state_get_wifi()!=WIFI_STATE_CONNECTING)		//wifi状态非连接&&也不在重连状态
 	{
 		if(!g_wifi_down_started)
     {
@@ -1159,7 +1159,7 @@ void AT_flow_task(void)
 	for(uint32_t i=0;i<PERIOIDC_COUNT;i++)		//串口空闲，按顺序挑一个“到期且就绪的”
 	{
 		periodic_command_t *p=&g_periodic_check_flow[i];
-		if(p->need_wifi && g_wifi_sate!=WIFI_STATE_CONNECTED)continue;		//没就绪
+		if(p->need_wifi && system_state_get_wifi()!=WIFI_STATE_CONNECTED)continue;		//没就绪
 		if((xTaskGetTickCount()-p->last_run) < p->interval_ms)continue;			//没到期
 		if(p->type==PERIODIC_MQTT_REPORT)
 		{

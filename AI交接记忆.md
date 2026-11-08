@@ -896,3 +896,41 @@ AT task
 - `g_wifi_sate`、`g_matt_set_ota_led_state` 和 key 事件仍由跨模块全局状态提供。
 - 可继续拆分为 system state / event service。
 - 传感器服务目前仍是单生产者、多消费者 peek 模式，适用于“只关心最新值”的场景。
+
+
+## 33. 2026-11-08 系统状态服务
+
+### 33.1 本轮实现
+
+- 新增 `app/system_state.c/h`。
+- `wifi_state_t` 从 `bsp/esp_at.h` 移到系统状态服务。
+- 删除 `g_wifi_sate` 和 `g_matt_set_ota_led_state` 两个跨模块全局变量。
+- `system_state` 保存：
+  - WiFi 状态
+  - OTA_LED 状态
+- 提供：
+  - `system_state_set_wifi()`
+  - `system_state_get_wifi()`
+  - `system_state_set_ota_led()`
+  - `system_state_get_ota_led()`
+  - `system_state_get()`
+- AT 模块更新状态，LED 和 ST7789 通过 getter 读取。
+- 系统状态读写使用 FreeRTOS 临界区保护，保证多字段快照一致。
+- `User/main.c` 在板级初始化前调用 `system_state_init()`。
+- Keil 工程加入 `system_state.c/h`。
+
+### 33.2 构建验证
+
+- 使用 `UV4 -b` 构建 `Target_AC6`：0 Error、0 Warning。
+- 当前 Program Size：
+  `Code=34134 RO-data=16262 RW-data=1336 ZI-data=12960`。
+- 相比传感器服务后（Code=34014、RO-data=16262、RW-data=1336、ZI-data=12960）：
+  约增加 120 bytes Code，RO/RW/ZI 不变。
+- 尚未真机验证。重点测试：WiFi 状态变化、OTA_LED 按键下发、LED 状态更新、
+  彩屏 WiFi 图标刷新和状态快照一致性。
+
+### 33.3 当前边界
+
+- `key_user.display` / 按键事件仍然由全局 key 对象承载，下一步可以继续拆成 key event service。
+- `system_state_get()` 已提供完整快照，但当前调用点主要使用单项 getter。
+- WiFi 状态变化和 MQTT ready 仍由 AT 状态机内部判断，MQTT ready 暂未放入 system_state。

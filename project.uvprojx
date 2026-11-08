@@ -850,6 +850,16 @@
               <FilePath>.\app\sensor_service.h</FilePath>
             </File>
             <File>
+              <FileName>system_state.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\app\system_state.c</FilePath>
+            </File>
+            <File>
+              <FileName>system_state.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>.\app\system_state.h</FilePath>
+            </File>
+            <File>
               <FileName>mloop.h</FileName>
               <FileType>5</FileType>
               <FilePath>.\app\mloop.h</FilePath>
@@ -1801,6 +1811,16 @@
               <FileName>sensor_service.h</FileName>
               <FileType>5</FileType>
               <FilePath>.\app\sensor_service.h</FilePath>
+            </File>
+            <File>
+              <FileName>system_state.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\app\system_state.c</FilePath>
+            </File>
+            <File>
+              <FileName>system_state.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>.\app\system_state.h</FilePath>
             </File>
             <File>
               <FileName>mloop.h</FileName>
