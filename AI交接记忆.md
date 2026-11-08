@@ -934,3 +934,116 @@ AT task
 - `key_user.display` / 按键事件仍然由全局 key 对象承载，下一步可以继续拆成 key event service。
 - `system_state_get()` 已提供完整快照，但当前调用点主要使用单项 getter。
 - WiFi 状态变化和 MQTT ready 仍由 AT 状态机内部判断，MQTT ready 暂未放入 system_state。
+
+
+## 34. 2026-11-08 当前最新状态与接手入口
+
+> 本节是当前源码状态汇总；若与前文冲突，以本节和当前源码为准。
+
+### 34.1 当前 Git 状态
+
+- 分支：`main`
+- 最新提交：
+  - `d8cebae refactor: 统一系统状态服务`
+  - `d319ef9 refactor: 统一传感器数据服务`
+  - `d03033f refactor: 分离串口实例与日志服务层`
+  - `8c4e988 refactor: 将异步TX引擎复用到USART1`
+  - `d3fa7d3 feat: 将USART1日志改为队列任务`
+  - `5ae47bc feat: 使用TX环形缓冲异步发送USART2命令`
+  - `93f3403 style: 统一项目源码中文注释`
+  - `0369d59 refactor: 拆分串口接收层与AT解析层`
+  - `9cca93f refactor: 使用任务通知位判断AT响应`
+  - `22f1f1b feat: 使用事件组驱动显示刷新`
+  - `ac07708 feat: 使用任务通知唤醒AT并移除事件组实验`
+- 当前未提交文件：
+  - `Start/core_cm3.h`（用户原有修改，不要覆盖）
+  - `project.uvprojx`（用户原有工程/编译器配置修改，不要覆盖）
+  - `build_log*.txt`（未跟踪构建日志）
+- `project.uvprojx` 中 `log_service.c/h`、`sensor_service.c/h`、`system_state.c/h` 的工程条目已提交。
+
+### 34.2 当前任务与优先级
+
+当前 `User/main.c` 创建 8 个应用任务：
+
+| 任务 | 优先级 | 栈（words） | 当前职责 |
+|---|---:|---:|---|
+| `dht11_task` | 5 | 128 | 采样并发布传感器快照 |
+| `AT_task` | 4 | 160 | RX 解析、AT 状态机、MQTT |
+| `key_task` | 4 | 96 | 按键轮询和调试 |
+| `oled_task` | 3 | 96 | OLED 显示 |
+| `st7789_task` | 3 | 128 | TFT 显示 |
+| `led_task` | 1 | 64 | LED 状态更新 |
+| `logger_task` | 1 | 128 | USART1 日志发送 |
+| `moniter_task` | 0 | 96 | heartbeat 和看门狗 |
+
+另有 FreeRTOS idle 任务。`RT_STATUS_SLOTS=10` 覆盖当前 9 个任务对象。
+
+### 34.3 当前分层
+
+```text
+bsp/board.c
+  -> 板级 USART 实例、引脚、IRQ 和串口初始化
+
+Hardware/usart.c
+  -> 通用 USART 驱动
+  -> RX ring
+  -> 每个端口独立 TX ring + tx_done 信号量
+  -> USART1/USART2 中断上下文登记
+
+app/log_service.c
+  -> 日志队列、丢弃计数、logger_task、usart_print
+
+app/sensor_service.c
+  -> sensor_sample_t 单元素邮箱
+  -> sensor_publish / sensor_get_latest
+
+app/system_state.c
+  -> WiFi 状态、OTA_LED 状态
+  -> 临界区保护的 getter/setter
+
+bsp/esp_at.c
+  -> AT 协议、状态机、MQTT
+  -> 通过 board_uart_esp() 使用 USART2
+```
+
+### 34.4 当前已消除的旧状态
+
+- 已删除 `rx_flag`、`rx_err_flag`、`rx_prompt_flag`。
+- 已删除 `rxbuf`、`rx_len`、`rx_line_start`。
+- 已删除 `rx_mqtt_flag`，MQTT 单缓冲归 `esp_at.c`。
+- 已删除 `g_sensor_queue` 的外部引用，传感器邮箱归 `sensor_service.c`。
+- 已删除 `g_mqtt_temperature`、`g_mqtt_humidity`、`g_mqtt_sensor_valid`。
+- 已删除 `g_wifi_sate`、`g_matt_set_ota_led_state`。
+- `usart_print` 已从 USART 驱动移到 `app/log_service.c`。
+
+### 34.5 当前构建基线
+
+- Target：`Target_AC6`
+- 最新构建：0 Error、0 Warning
+- Program Size：
+  `Code=34134 RO-data=16262 RW-data=1336 ZI-data=12960`
+- 构建日志：
+  `build_log_system_state.txt`
+- 当前项目使用 ArmClang V6.7（以最新 build log 为准）。
+
+### 34.6 当前尚未处理
+
+- 按键事件仍使用 `key_user.active` / `key_user.display` / `key_ota.active` 全局状态。
+- `system_state` 还没有包含 MQTT ready。
+- USART2 RX ring 仍是单端口实现，尚未抽象成通用多端口 RX 上下文。
+- `usart_print()` 名字仍沿用，但实现已属于日志服务。
+- 尚未做真机回归验证；编译成功不能替代硬件时序、串口和网络异常验证。
+
+### 34.7 下一个建议
+
+优先做 `key_service`：
+
+```text
+key_task
+  -> key_service_post(KEY_USER_PRESS / KEY_OTA_PRESS)
+
+oled_task
+  -> key_service_take()
+```
+
+目标是删除 OLED 对 `key_user.display` 的直接依赖，让按键事件有明确的消费者和队列语义。
