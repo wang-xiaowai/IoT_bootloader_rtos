@@ -79,8 +79,9 @@ USART2 发送也改为异步：
 - TXE 中断逐字节写入 `USART2->DR`；
 - TX 缓冲排空后等待 TC 中断，表示最后一个字节真正发送完成；
 - TC 中断释放二值信号量，发送任务最多等待 200 ms；
-- USART1 调试串口由低优先级 `logger_task` 发送；
-- `usart_print()` 只把日志复制到 6 条消息的有界队列，队列满时丢弃并计数，不阻塞业务任务。
+- USART1 和 USART2 共用异步 TX 引擎，但各自有独立的 TX ring 和完成信号量；
+- `usart_print()` 只把日志复制到 6 条消息的有界队列，队列满时丢弃并计数；
+- `logger_task` 等待 USART1 TX 完成信号量时进入 Blocked，monitor_task 可以继续运行。
 
 `oled_task` 和 `st7789_task` 使用事件组脏位唤醒：
 

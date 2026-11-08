@@ -757,3 +757,38 @@ Application: esp_at state machine + cloud/time queues
   `xPortGetFreeHeapSize()` / `xPortGetMinimumEverFreeHeapSize()` 观察。
 - 尚未真机验证。重点测试：启动日志、AT 日志、错误路径日志、队列满丢弃、
   长时间运行下的 logger_task 稳定性和 heap 水位。
+
+
+## 30. 2026-11-08 USART1/USART2 共用异步 TX 引擎
+
+### 30.1 本轮实现
+
+- `usart_t` 增加每端口独立的 TX 状态：
+  - `tx_ring[512]`
+  - `tx_head / tx_tail`
+  - `tx_done` 完成信号量
+- `usart_send_string_async()`、TXE/TC 处理逻辑、TX 完成等待逻辑现在按 `usart_t*` 操作，
+  USART1 和 USART2 共用同一套代码。
+- `USART1_IRQHandler()` 新增，只处理 USART1 TXE/TC；
+  `USART2_IRQHandler()` 继续处理 RX + TX。
+- `board_init()` 为 USART1 调用 `usart_tx_interrupt_init()`，但不打开 USART1 RXNE。
+- `logger_task` 仍然逐条等待 USART1 发送完成，但现在等待的是 TC 二值信号量，
+  任务进入 Blocked，monitor_task 可以继续运行。
+- `usart_print()` 队列化逻辑保持不变。
+
+### 30.2 关键边界
+
+- TX ring 和信号量必须按串口独立，不能两个串口共用一个 ring。
+- USART1 只开 TX 中断，避免 CH340 输入在没有 RX 消费者时反复触发 RXNE。
+- 两个串口共用的是发送算法，不是发送状态。
+- logger_task 仍可能等待超时，但不会忙等 CPU；等待期间低优先级任务可运行。
+
+### 30.3 构建验证
+
+- 使用 `UV4 -b` 构建 `Target_AC6`：0 Error、0 Warning。
+- 当前 Program Size：
+  `Code=33790 RO-data=16274 RW-data=1336 ZI-data=12952`。
+- 相比日志任务化后（Code=33646、RO-data=16274、RW-data=296、ZI-data=13472）：
+  约增加 144 bytes Code；RW+ZI 总内存增加约 520 bytes，主要来自第二个 512 B TX ring。
+- 尚未真机验证。重点测试：USART1 日志发送、USART2 AT 发送、两个串口同时发送、
+  logger_task 等待期间 monitor_task 是否持续运行、USART1 TX 完成信号是否稳定。

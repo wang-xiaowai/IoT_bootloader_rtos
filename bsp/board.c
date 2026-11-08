@@ -64,6 +64,7 @@ void board_lowlevel_init(void)
 void board_init(void)
 {
 	usart_init(&ch340_usart);
+	usart_tx_interrupt_init(&ch340_usart);
 	#if(WATCH_DOG_ENABLE)
 	watch_dog_init();				//程序定期喂狗，调试时记得把这任务关了
 	#endif

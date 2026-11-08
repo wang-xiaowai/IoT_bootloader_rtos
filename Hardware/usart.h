@@ -8,6 +8,7 @@
 #include "stdbool.h"
 #include "FreeRTOS.h"
 #include "task.h"
+#include "semphr.h"
 
 #define ESP_RX_RING_SIZE 512U
 #define ESP_TX_RING_SIZE 512U
@@ -21,6 +22,12 @@ typedef struct {
 	uint16_t		 rx_pin;
 	uint32_t   baudrate;
 	IRQn_Type irq;
+
+	/* 每个串口独立的异步发送状态，不能和另一个串口共用。 */
+	uint8_t tx_ring[ESP_TX_RING_SIZE];
+	volatile uint16_t tx_head;
+	volatile uint16_t tx_tail;
+	SemaphoreHandle_t tx_done;
 }usart_t;
 
 extern usart_t esp_usart;
@@ -28,6 +35,7 @@ extern usart_t ch340_usart;
 
 void usart_init(usart_t* usart);
 void usart_interrupt_init(usart_t* x_urt);
+void usart_tx_interrupt_init(usart_t* x_urt);
 bool usart_send_string(usart_t* x_urt,const char* string);
 void usart_print(const char* string);
 void usart_logger_task(void *param);
