@@ -6,7 +6,14 @@
 #include "task.h"
 #include "semphr.h"
 
-#define PRINT_LOCK_WAIT_MS 50
+#define LOG_QUEUE_LENGTH 6U
+#define LOG_MESSAGE_MAX 96U
+
+typedef struct
+{
+	uint16_t length;
+	char text[LOG_MESSAGE_MAX];
+}log_message_t;
 
 static uint8_t g_esp_rx_ring[ESP_RX_RING_SIZE];
 static volatile uint16_t g_esp_rx_head=0U;
@@ -19,10 +26,12 @@ static volatile uint16_t g_esp_tx_head=0U;
 static volatile uint16_t g_esp_tx_tail=0U;
 static SemaphoreHandle_t g_esp_tx_done=NULL;
 
+static QueueHandle_t g_log_queue=NULL;
+static volatile uint32_t g_log_drop_count=0U;
+
 usart_t esp_usart={.usart=USART2, .port=GPIOA, .tx_pin=GPIO_Pin_2, .rx_pin=GPIO_Pin_3, .baudrate=115200, .irq=USART2_IRQn};
 usart_t ch340_usart={.usart=USART1, .port=GPIOA, .tx_pin=GPIO_Pin_9, .rx_pin=GPIO_Pin_10, .baudrate=115200, .irq=USART1_IRQn};
 
-static SemaphoreHandle_t g_print_lock=NULL;
 
 void usart_init(usart_t* x_urt)
 {
@@ -48,8 +57,11 @@ void usart_init(usart_t* x_urt)
 	
 	USART_Cmd(x_urt->usart,ENABLE);
 	
-	if(g_print_lock == NULL)
-  g_print_lock = xSemaphoreCreateMutex();			//创建互斥锁
+	if(x_urt->usart==USART1 && g_log_queue==NULL)
+	{
+		g_log_queue=xQueueCreate(LOG_QUEUE_LENGTH,sizeof(log_message_t));
+		configASSERT(g_log_queue!=NULL);
+	}
 
 	if(x_urt->usart==USART2 && g_esp_tx_done==NULL)
 	{
@@ -261,22 +273,47 @@ void USART2_IRQHandler(void)
 	portYIELD_FROM_ISR(woken);
 }
 
-//usart_print重定向
+// 把日志复制到有界队列；真正发送由低优先级 logger_task 执行。
 void usart_print(const char* string)
 {
-	BaseType_t got=pdFALSE;
-	uint8_t lock=0u;
-	
-	if(g_print_lock!=NULL)
+	log_message_t message;
+	size_t length;
+
+	if(string==NULL)
+		return;
+
+	if(g_log_queue==NULL)
 	{
-		got=xSemaphoreTake(g_print_lock,pdMS_TO_TICKS(PRINT_LOCK_WAIT_MS));
-		if(got!=pdTRUE)
-			return;									/* 抢不到 → 丢掉这句，绝不阻塞调用者 */
-		lock=1u;
+		(void)usart_send_string(&ch340_usart,string);
+		return;
 	}
-	
-	usart_send_string(&ch340_usart,string);
-	
-	if(lock != 0U)
-  xSemaphoreGive(g_print_lock);
+
+	length=strlen(string);
+	if(length>=(size_t)LOG_MESSAGE_MAX)
+		length=LOG_MESSAGE_MAX-1U;
+	message.length=(uint16_t)length;
+	memcpy(message.text,string,length);
+	message.text[length]='\0';
+
+	if(xQueueSend(g_log_queue,&message,0)!=pdPASS)
+		g_log_drop_count++;
+}
+
+void usart_logger_task(void *param)
+{
+	log_message_t message;
+
+	( void )param;
+	for( ;; )
+	{
+		if(xQueueReceive(g_log_queue,&message,portMAX_DELAY)==pdPASS)
+		{
+			(void)usart_send_string(&ch340_usart,message.text);
+		}
+	}
+}
+
+uint32_t usart_log_drop_count(void)
+{
+	return g_log_drop_count;
 }

@@ -108,7 +108,7 @@ void vRunTimeStatsTimerInit(void)
 
 /*
  * 数组要装得下所有任务，装不下时 uxTaskGetSystemState 会一个都不填、
- * 直接返回 0。当前实际是 7 个应用任务 + idle = 8 个；
+ * 直接返回 0。当前实际是 8 个应用任务 + idle = 9 个；
  * 这里保留 10 个槽位，给以后增加业务任务留余量。
  */
 #define RT_STATUS_SLOTS 10U

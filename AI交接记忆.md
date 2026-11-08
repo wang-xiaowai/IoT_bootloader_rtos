@@ -713,3 +713,47 @@ Application: esp_at state machine + cloud/time queues
 - USART1 日志仍然是同步阻塞发送，后续应改成日志队列 + logger_task。
 - TX ring 满时返回失败，当前 AT 调用点暂时忽略返回值；真机验证后可按状态机需要补日志。
 - TC 之后才能认为最后一个字节真正离开移位寄存器，TXE 只表示 DR 可以继续写。
+
+
+## 29. 2026-11-08 USART1 日志队列与 logger_task
+
+### 29.1 本轮实现
+
+- `Hardware/usart.c` 新增 6 条消息的日志队列，每条消息最多 96 B。
+- `usart_print()` 不再等待打印互斥量或同步发送：
+  - 调用者只把日志复制到队列；
+  - 队列满时丢弃并增加 `g_log_drop_count`；
+  - 队列尚未创建时保留同步 fallback。
+- 新增低优先级 `logger_task`：
+  - 优先级 1；
+  - 栈 128 words；
+  - 从日志队列取消息并通过 USART1 发送。
+- `User/main.c` 的任务表扩展到 8 个应用任务，`dump_stack_watermark()` 也包含 logger_task。
+- `bsp/rt_time_stats.c` 的槽位注释更新为 8 个应用任务 + idle = 9 个。
+- `README.md` 更新任务表和日志路径说明。
+
+### 29.2 为什么这样做
+
+- 业务任务不再因调试日志等待互斥量或 USART1 发送完成。
+- DHT11、OLED、AT 等时序不再被长日志串行发送拖慢。
+- 日志拥塞表现为丢弃，而不是阻塞控制任务。
+- USART1 仍由单一 logger_task 独占，避免多个任务同时写调试串口。
+
+### 29.3 当前边界
+
+- 日志队列是有界的，默认 6 条；高日志量时会丢日志。
+- `usart_log_drop_count()` 已提供，但还没有周期打印到其他调试通道。
+- logger_task 本身没有 heartbeat；它停止时只表现为日志不再输出。
+- 日志任务仍使用同步 USART1 发送，后续可以考虑 USART1 TX DMA，但不是当前首要任务。
+
+### 29.4 构建验证
+
+- 使用 `UV4 -b` 构建 `Target_AC6`：0 Error、0 Warning。
+- 当前 Program Size：
+  `Code=33646 RO-data=16274 RW-data=296 ZI-data=13472`。
+- 相比 TX 异步化后（Code=33538、RO-data=16274、RW-data=296、ZI-data=13464）：
+  约增加 108 bytes Code、8 bytes ZI-data。
+- 日志队列和任务栈从 FreeRTOS heap 分配，实际 heap 余量需要在真机通过
+  `xPortGetFreeHeapSize()` / `xPortGetMinimumEverFreeHeapSize()` 观察。
+- 尚未真机验证。重点测试：启动日志、AT 日志、错误路径日志、队列满丢弃、
+  长时间运行下的 logger_task 稳定性和 heap 水位。

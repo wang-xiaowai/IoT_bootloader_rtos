@@ -24,7 +24,7 @@
  * 只有 SysTick 会推进它），主循环会一个任务都不跑，表现为板子完全没反应。
  * 要对照裸机行为，直接开 D:\jieli_project\bootloader_ac6_test。
  */
-static TaskHandle_t g_task_handles[7];
+static TaskHandle_t g_task_handles[8];
 static EventGroupHandle_t g_app_events=NULL;
 
 static volatile uint32_t g_hb_led;
@@ -230,7 +230,8 @@ static void task_creat(void)
 		 xTaskCreate(oled_task, "oled_task", 96, 0, 3, &g_task_handles[3]) != pdPASS  ||
 		 xTaskCreate(st7789_task, "st7789_task", 128, 0, 3, &g_task_handles[4]) != pdPASS ||
 		 xTaskCreate(AT_task, "AT_task", 160, 0, 4, &g_task_handles[5]) != pdPASS   ||
-		 xTaskCreate(moniter_task, "dog_task", 96, 0, 0, &g_task_handles[6]) != pdPASS)
+		 xTaskCreate(moniter_task, "dog_task", 96, 0, 0, &g_task_handles[6]) != pdPASS ||
+		 xTaskCreate(usart_logger_task, "logger_task", 128, 0, 1, &g_task_handles[7]) != pdPASS)
 	{
 		/* 堆不够：vApplicationMallocFailedHook() 会先撞上并停住。 */
 		for( ;; )
@@ -244,7 +245,7 @@ static void task_creat(void)
 /* 按键触发，打印各任务历史最小剩余栈（单位：word）。 */
 void dump_stack_watermark(void)
 {
-	for(uint16_t i=0;i<7;i++)
+	for(uint16_t i=0;i<8;i++)
 	{
 		uint32_t water = uxTaskGetStackHighWaterMark(g_task_handles[i]);
 		static char buf[32];

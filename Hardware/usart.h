@@ -30,6 +30,8 @@ void usart_init(usart_t* usart);
 void usart_interrupt_init(usart_t* x_urt);
 bool usart_send_string(usart_t* x_urt,const char* string);
 void usart_print(const char* string);
+void usart_logger_task(void *param);
+uint32_t usart_log_drop_count(void);
 void usart_rx_set_notify_task(TaskHandle_t task_handle);
 bool usart_rx_pop(uint8_t *data);
 uint32_t usart_rx_overflow_count(void);
