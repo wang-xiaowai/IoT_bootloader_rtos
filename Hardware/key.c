@@ -1,25 +1,24 @@
 #include "stm32f10x.h"
 #include "key.h"
 
-key_t key_ota = {.state = 0, .port = GPIOC, .pin = GPIO_Pin_13, .active = 0, .display = 0};		//ota按键
-key_t key_user= {.state = 0, .port = GPIOB, .pin = GPIO_Pin_14, .active = 0, .display = 0};		//用户按键
-
 void key_init(key_t *key)
 {
 	GPIO_InitTypeDef gpio;
-	gpio.GPIO_Mode=GPIO_Mode_IPU;			//按下低电平，上拉输入
-	gpio.GPIO_Pin=key->pin;
-	GPIO_Init(key->port,&gpio);
+	gpio.GPIO_Mode = GPIO_Mode_IPU;			/* 上拉输入，按下为低电平 */
+	gpio.GPIO_Pin = key->pin;
+	GPIO_Init(key->port, &gpio);
 }
 
-void key_press(key_t *key)
+bool key_press(key_t *key)
 {
-	uint8_t key_pressed = GPIO_ReadInputDataBit(key->port,key->pin);
+	bool pressed_event = false;
+	uint8_t key_pressed = GPIO_ReadInputDataBit(key->port, key->pin);
+
 	switch(key->state)
 	{
 		case 0:
 		{
-			if(!key_pressed)			//低电平按下
+			if(!key_pressed)
 			{
 				key->state++;
 			}
@@ -27,10 +26,12 @@ void key_press(key_t *key)
 		}
 		case 1:
 		{
-			if(!key_pressed)		//10ms消抖
+			/* 调用周期是 10 ms，第二次仍为低电平才确认按下。 */
+			if(!key_pressed)
 			{
 				key->state++;
-			}else
+			}
+			else
 			{
 				key->state = 0;
 			}
@@ -38,13 +39,15 @@ void key_press(key_t *key)
 		}
 		case 2:
 		{
-			if(key_pressed)				//松手触发
+			/* 松开时才产生一次单击事件，避免长按期间重复触发。 */
+			if(key_pressed)
 			{
-				key->active=1;
+				pressed_event = true;
 				key->state = 0;
-			}											
+			}
 			break;
 		}
 	}
-}
 
+	return pressed_event;
+}

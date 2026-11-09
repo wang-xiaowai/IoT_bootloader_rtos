@@ -102,6 +102,14 @@ USART2 发送也改为异步：
 - OLED、ST7789 和 AT 模块都通过 `sensor_get_latest()` 读取同一份快照；
 - AT 模块不再维护单独的 MQTT 温湿度全局变量，MQTT 报文直接读取传感器服务。
 
+应用事件组由 `app/app_events.c` 管理：
+
+- `APP_EVT_OLED_DIRTY` / `APP_EVT_TFT_DIRTY` 分别唤醒两个显示任务；
+- `APP_EVT_KEY_USER_PRESS` 是单次事件位，连续按键会合并为一次；
+- `key_t` 只保存引脚和消抖状态，`key_press()` 通过返回值报告一次按下；
+- OLED 只消费应用事件，不直接访问按键对象；
+- OTA 键当前作为运行时诊断触发器，具体动作位于 `app/debug_action.c`。
+
 `oled_task` 和 `st7789_task` 使用事件组脏位唤醒：
 
 - 传感器采样、按键事件设置 OLED 脏位；

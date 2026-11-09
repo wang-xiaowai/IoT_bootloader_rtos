@@ -28,7 +28,6 @@
  * 要对照裸机行为，直接开 D:\jieli_project\bootloader_ac6_test。
  */
 static TaskHandle_t g_task_handles[8];
-static EventGroupHandle_t g_app_events=NULL;
 
 static volatile uint32_t g_hb_led;
 static volatile uint32_t g_hb_key;
@@ -36,30 +35,6 @@ static volatile uint32_t g_hb_dht11;
 static volatile uint32_t g_hb_oled;
 static volatile uint32_t g_hb_st7789;
 static volatile uint32_t g_hb_At;
-
-void app_events_init(void)
-{
-	g_app_events=xEventGroupCreate();
-	configASSERT(g_app_events!=NULL);
-}
-
-void app_events_set(EventBits_t bits)
-{
-	if(g_app_events!=NULL)
-	{
-		xEventGroupSetBits(g_app_events,bits);
-	}
-}
-
-EventBits_t app_events_wait(EventBits_t bits,BaseType_t clear_on_exit,
-                            TickType_t timeout)
-{
-	if(g_app_events==NULL)
-	{
-		return (EventBits_t)0;
-	}
-	return xEventGroupWaitBits(g_app_events,bits,clear_on_exit,pdFALSE,timeout);
-}
 
 static void led_task(void *param)
 {

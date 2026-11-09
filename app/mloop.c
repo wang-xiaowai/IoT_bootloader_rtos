@@ -14,7 +14,7 @@
 #include "font_cn_16x16.h"
 #include "image.h"
 #include "weather_icons.h"
-#include "rt_time_stats.h"
+#include "debug_action.h"
 #include "app_events.h"
 #include "sensor_service.h"
 #include "system_state.h"
@@ -306,37 +306,22 @@ void led_task(void)
 
 static void key_task(void)
 {
-	if(GPIO_ReadOutputDataBit(GPIOA, GPIO_Pin_6)==SET)
-	{
-		GPIO_ResetBits(GPIOA, GPIO_Pin_6);
-	}
-	else{GPIO_SetBits(GPIOA, GPIO_Pin_6);}
-	
-	key_press(&key_user);
-	key_press(&key_ota);
-	if(key_user.active)
-	{
-		key_user.active=0;
-		key_user.display=1;
-		app_events_set(APP_EVT_OLED_DIRTY);
-	}
-	if(key_ota.active)
-	{
-		/* 先消费按键事件，避免同一帧被后续调度重复处理。 */
-		key_ota.active=0;
+	key_t *key_user=board_key_user();
+	key_t *key_ota=board_key_ota();
 
+	if(key_press(key_user))
+	{
+		/* 只锁存一个“用户键按下”事件，不把 UI 状态写回按键对象。 */
+		app_events_set(APP_EVT_KEY_USER_PRESS|APP_EVT_OLED_DIRTY);
+	}
+
+	if(key_press(key_ota))
+	{
 		/*
-		 * RTOS 版不再写升级请求页。这个按键保留下来改作调试触发，
-		 * 打印各任务剩余栈（uxTaskGetStackHighWaterMark）和 CPU 占用率
-		 * （uxTaskGetSystemState，时基是 TIM2）。
-		 *
-		 * 先打栈再打占用率：占用率那几行要跑 sprintf，会自己占一点 CPU，
-		 * 放后面不会污染前面已经采到的栈水位。
+		 * OTA 键目前只是运行时诊断触发器，不是 OLED 数据。
+		 * key_task 只负责把按下动作路由到应用层，具体打印实现不再塞在这里。
 		 */
-		usart_print("[key] dump stack watermark\n");
-		dump_stack_watermark();
-		usart_print("[key] dump cpu usage\n");
-		dump_cpu_usage();
+		debug_action_dump_runtime();
 	}
 }
 
@@ -360,7 +345,7 @@ static void oled_task(void)
 	static uint8_t clear_flag=1U;		//OLED初始化已经清屏，只有错误信息显示过后才需要清除
 	static uint8_t w_err_flag=0;			//持续读取err只需刷一次显示字符
 	static uint8_t last_key_user=0;
-	uint8_t user=key_user.display;
+	uint8_t user=app_events_take(APP_EVT_KEY_USER_PRESS) ? 1U : 0U;
 
 	sensor_sample_t sample = { 0 };
 	BaseType_t has_sample;
@@ -383,8 +368,7 @@ static void oled_task(void)
 	if(temp_value<-99)temp_value=-99;
 	else if(temp_value>999)temp_value=999;
 	if(humi_value>999U)humi_value=999U;
-	/* 先消费本周期事件；若后面的 I2C 写入失败，再把事件放回等待重试。 */
-	key_user.display=0U;
+	/* 按键事件已在函数入口消费；若后面的 OLED 写失败，再把事件放回等待重试。 */
 //	static uint32_t tick=0;
 //	tick++;
 //	if(tick==3)
@@ -454,7 +438,7 @@ static void oled_task(void)
 		if(oled_show_string_batch(0U,80U,user ? "Up":"  "))
 			last_key_user=user;
 		else if(user)
-			key_user.display=1U;
+			app_events_set(APP_EVT_KEY_USER_PRESS);
 	}
 }
 

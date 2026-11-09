@@ -1047,3 +1047,78 @@ oled_task
 ```
 
 目标是删除 OLED 对 `key_user.display` 的直接依赖，让按键事件有明确的消费者和队列语义。
+
+
+## 35. 2026-11-09 按键事件解耦与 app_events 服务化
+
+### 35.1 本轮实现
+
+- `key_task` 中的 PA6 调试翻转已删除，按键任务只保留扫描和事件路由。
+- `Hardware/key` 不再保存应用状态：
+  - 删除 `key_t.active`；
+  - 删除 `key_t.display`；
+  - `key_t` 只保留引脚、消抖状态；
+  - `key_press()` 改为在检测到一次完整按下并松开时返回 `true`。
+- 用户键通过单次事件位传递：
+  - 新增 `APP_EVT_KEY_USER_PRESS`；
+  - 新增原子接口 `app_events_take()`，一次操作完成检查和清除；
+  - `key_task` 只设置 `APP_EVT_KEY_USER_PRESS | APP_EVT_OLED_DIRTY`；
+  - OLED 只在刷新入口消费该事件，不再调用 `board_key_user()`；
+  - OLED 写失败时重新置位事件，由下一次兜底刷新重试。
+- OTA 键的调试动作已移出 `key_task`：
+  - 新增 `app/debug_action.c/h`；
+  - `key_task` 只负责把 OTA 按下路由到 `debug_action_dump_runtime()`；
+  - 栈水位和 CPU 占用率的具体打印实现不再属于按键扫描逻辑。
+- `app_events` 实现已从 `User/main.c` 移到 `app/app_events.c`：
+  - `User/main.c` 只负责初始化和任务启动；
+  - 按键、传感器、显示模块统一依赖 `app_events.h`。
+
+### 35.2 事件语义
+
+```text
+用户键按下
+  -> key_task 设置 APP_EVT_KEY_USER_PRESS
+  -> 同时设置 APP_EVT_OLED_DIRTY
+  -> oled_task 唤醒并 take 事件
+  -> 本次刷新显示 Up
+
+连续按键
+  -> 同一个 bit 已置位，不再额外计数
+  -> OLED 最多处理一次
+```
+
+这是容量为 1 的事件缓存，不使用队列。该语义适合当前“最多显示一次 Up”的需求；
+如果以后要求每次按键都必须执行一次动作，才需要改成计数事件或队列。
+
+### 35.3 构建验证
+
+- 使用 `UV4 -b` 构建 `Target_AC6`：0 Error、0 Warning。
+- 当前 Program Size：
+  `Code=34250 RO-data=16262 RW-data=1336 ZI-data=12960`。
+- 构建日志：`build_log_key_final.txt`。
+- 相比按键事件刚完成时（Code=34250）减少约 52 bytes，RAM 不变；PA6 调试翻转已删除。
+
+### 35.4 当前边界
+
+- 用户键事件按设计会合并，无法统计 OLED 刷新前连续按了几次。
+- OTA 键是同步调试动作，没有事件位和队列，只有一个消费者。
+- PA6 调试翻转已删除，key_task 不再承担示波器测量动作。
+- 本轮按键路径已完成真机验证：Up 只显示一次、下一帧清除、OTA 打印正常。
+- 当前工作区仍混有用户原有的 `Start/core_cm3.h` 和 `project.uvprojx` 修改，提交时必须筛掉无关内容。
+
+### 35.5 下一个建议
+
+下一步拆分时间和天气数据所有权：
+
+```text
+esp_at.c 解析 AT 响应
+  -> cloud_data_service_publish_time()
+  -> cloud_data_service_publish_weather()
+
+ST7789 显示任务
+  -> cloud_data_service_get_time()
+  -> cloud_data_service_get_weather()
+```
+
+目标是把 `esp_time_t`、`esp_cloud_t` 和对应队列从 `bsp/esp_at` 移到应用层服务，
+让显示层不再为了读时间/天气而依赖 AT 协议模块。

@@ -865,6 +865,26 @@
               <FilePath>.\app\mloop.h</FilePath>
             </File>
             <File>
+              <FileName>app_events.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\app\app_events.c</FilePath>
+            </File>
+            <File>
+              <FileName>app_events.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>.\app\app_events.h</FilePath>
+            </File>
+            <File>
+              <FileName>debug_action.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\app\debug_action.c</FilePath>
+            </File>
+            <File>
+              <FileName>debug_action.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>.\app\debug_action.h</FilePath>
+            </File>
+            <File>
               <FileName>font_8x16.h</FileName>
               <FileType>5</FileType>
               <FilePath>.\app\font_8x16.h</FilePath>
@@ -1826,6 +1846,26 @@
               <FileName>mloop.h</FileName>
               <FileType>5</FileType>
               <FilePath>.\app\mloop.h</FilePath>
+            </File>
+            <File>
+              <FileName>app_events.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\app\app_events.c</FilePath>
+            </File>
+            <File>
+              <FileName>app_events.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>.\app\app_events.h</FilePath>
+            </File>
+            <File>
+              <FileName>debug_action.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\app\debug_action.c</FilePath>
+            </File>
+            <File>
+              <FileName>debug_action.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>.\app\debug_action.h</FilePath>
             </File>
             <File>
               <FileName>font_8x16.h</FileName>

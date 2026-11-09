@@ -11,17 +11,13 @@
 #include "log_service.h"
 #include "misc.h"		/* NVIC_PriorityGroupConfig() */
 
-#define DEBUG 0
-/*
- * Bring-up phase B/C: the IWDG stays off. Debugging this port means stopping at
- * breakpoints and single-stepping, and both of those starve the dog - leaving
- * it armed would reset the board every ten seconds and bury the actual fault.
- * Phase D re-arms it together with the per-task heartbeat bits.
- */
 #define WATCH_DOG_ENABLE 1
 
 static usart_t g_esp_usart={.usart=USART2, .port=GPIOA, .tx_pin=GPIO_Pin_2, .rx_pin=GPIO_Pin_3, .baudrate=115200, .irq=USART2_IRQn};
 static usart_t g_log_usart={.usart=USART1, .port=GPIOA, .tx_pin=GPIO_Pin_9, .rx_pin=GPIO_Pin_10, .baudrate=115200, .irq=USART1_IRQn};
+
+static key_t key_ota = {.state = 0, .port = GPIOC, .pin = GPIO_Pin_13};		//ota按键
+static key_t key_user= {.state = 0, .port = GPIOB, .pin = GPIO_Pin_14};		//用户按键
 
 usart_t *board_uart_esp(void)
 {
@@ -31,6 +27,16 @@ usart_t *board_uart_esp(void)
 usart_t *board_uart_log(void)
 {
 	return &g_log_usart;
+}
+
+key_t *board_key_ota(void)
+{
+	return &key_ota;
+}
+
+key_t *board_key_user(void)
+{
+	return &key_user;
 }
 
 void board_lowlevel_init(void)
@@ -61,18 +67,6 @@ void board_lowlevel_init(void)
 	 * accepted too, but setting it explicitly states the intent.
 	 */
 	NVIC_PriorityGroupConfig(NVIC_PriorityGroup_4);
-#if(DEBUG)	//pb12,pa6
-	GPIO_InitTypeDef gpio;
-  gpio.GPIO_Mode  = GPIO_Mode_Out_PP;       /* hardware SPI1: alternate function push-pull */
-  gpio.GPIO_Pin   = GPIO_Pin_6;
-  gpio.GPIO_Speed = GPIO_Speed_50MHz;
-  GPIO_Init(GPIOA, &gpio);
-	
-  gpio.GPIO_Mode  = GPIO_Mode_Out_PP;       /* hardware SPI1: alternate function push-pull */
-  gpio.GPIO_Pin   = GPIO_Pin_12;
-  gpio.GPIO_Speed = GPIO_Speed_50MHz;
-  GPIO_Init(GPIOB, &gpio);
-#endif
 }
 
 void board_init(void)
