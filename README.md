@@ -92,9 +92,11 @@ USART2 发送也改为异步：
 
 系统状态统一由 `app/system_state.c` 管理：
 
-- AT 模块更新 WiFi 状态和 OTA_LED 状态；
+- AT 模块更新 WiFi 状态、MQTT ready 和 OTA_LED 状态；
 - LED 和 ST7789 通过 `system_state_get_wifi()` / `system_state_get_ota_led()` 读取；
-- `g_wifi_sate` 和 `g_matt_set_ota_led_state` 已删除。
+- MQTT ready 通过 `system_state_get_mqtt_ready()` 对外提供；
+- `g_wifi_sate`、`g_matt_set_ota_led_state` 和 `g_mqtt_ready` 已删除；
+- `system_state_get()` 可读取一致的多字段快照。
 
 传感器数据统一由 `app/sensor_service.c` 管理：
 

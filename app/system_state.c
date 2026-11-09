@@ -8,6 +8,7 @@ void system_state_init(void)
 {
 	taskENTER_CRITICAL();
 	g_state.wifi_state=WIFI_STATE_NONE;
+	g_state.mqtt_ready=false;
 	g_state.ota_led_state=0U;
 	taskEXIT_CRITICAL();
 }
@@ -34,6 +35,30 @@ wifi_state_t system_state_get_wifi(void)
 	state=g_state.wifi_state;
 	taskEXIT_CRITICAL();
 	return state;
+}
+
+bool system_state_set_mqtt_ready(bool ready)
+{
+	bool changed=false;
+
+	taskENTER_CRITICAL();
+	if(g_state.mqtt_ready!=ready)
+	{
+		g_state.mqtt_ready=ready;
+		changed=true;
+	}
+	taskEXIT_CRITICAL();
+	return changed;
+}
+
+bool system_state_get_mqtt_ready(void)
+{
+	bool ready;
+
+	taskENTER_CRITICAL();
+	ready=g_state.mqtt_ready;
+	taskEXIT_CRITICAL();
+	return ready;
 }
 
 void system_state_set_ota_led(uint16_t state)

@@ -654,7 +654,6 @@ static uint32_t  g_wait_start=0;
 static int8_t   active_idx=-1;
 
 static mqtt_recovery_state_t g_mqtt_recovery_state=MQTT_REC_IDLE;
-static uint8_t g_mqtt_ready=0U;
 static uint8_t g_mqtt_query_failures=0U;
 static uint8_t g_mqtt_auto_reconnect_waited=0U;
 static uint32_t g_mqtt_retry_at=0U;
@@ -671,7 +670,7 @@ static void mqtt_clear_command_flags(void)
 
 static void mqtt_recovery_complete(void)
 {
-	g_mqtt_ready=1U;
+	(void)system_state_set_mqtt_ready(true);
 	g_mqtt_recovery_state=MQTT_REC_IDLE;
 	g_mqtt_query_failures=0U;
 	g_mqtt_auto_reconnect_waited=0U;
@@ -681,7 +680,7 @@ static void mqtt_recovery_complete(void)
 /* 只提出恢复请求，等当前命令释放串口后再查询，避免ACK归属错位。 */
 static void mqtt_recovery_request(void)
 {
-	g_mqtt_ready=0U;
+	(void)system_state_set_mqtt_ready(false);
 	if(g_mqtt_recovery_state!=MQTT_REC_IDLE)
 		return;
 
@@ -703,7 +702,7 @@ static void mqtt_recovery_schedule_rebuild_retry(void)
 {
 	uint32_t delay_ms=g_mqtt_rebuild_retry_ms;
 
-	g_mqtt_ready=0U;
+	(void)system_state_set_mqtt_ready(false);
 	g_step=BOOT_STEP_MQTT_CLEAN;
 	g_mqtt_retry_at=xTaskGetTickCount()+delay_ms;
 	g_mqtt_recovery_state=MQTT_REC_REBUILD_DELAY;
@@ -934,7 +933,7 @@ static void run_active_periodic(void)
 		{
 			if(system_state_get_wifi()!=WIFI_STATE_CONNECTED)
 				mqtt_recovery_request();
-			else if(!g_mqtt_ready)
+			else if(!system_state_get_mqtt_ready())
 				mqtt_recovery_request();
 		}
 	}
@@ -1146,7 +1145,7 @@ void AT_flow_task(void)
 		if((xTaskGetTickCount()-p->last_run) < p->interval_ms)continue;			//没到期
 		if(p->type==PERIODIC_MQTT_REPORT)
 		{
-			if(!g_mqtt_ready)continue;					//恢复完成前暂停上报，避免连续ERROR
+			if(!system_state_get_mqtt_ready())continue;					//恢复完成前暂停上报，避免连续ERROR
 			if(!esp_at_build_mqtt_report())continue;	//没有有效DHT11数据时跳过
 		}
 		clear_at_response_events();

@@ -1180,3 +1180,53 @@ ST7789 显示任务
 先完成本轮真机回归并提交。通过后，再评估是否把 MQTT ready 纳入
 `system_state`，或继续拆分 `esp_at.c` 内部的 MQTT 状态；当前不要同时改动
 AT 状态机和数据服务。
+
+
+## 37. 2026-11-09 MQTT ready 纳入系统状态
+
+### 37.1 本轮实现
+
+- `system_state_t` 新增 `bool mqtt_ready`。
+- 新增：
+  - `system_state_set_mqtt_ready()`；
+  - `system_state_get_mqtt_ready()`。
+- `system_state_init()` 将 MQTT ready 初始化为 `false`。
+- 删除 `esp_at.c` 内部的 `g_mqtt_ready`。
+- AT 模块在 MQTT 恢复完成、恢复请求和重建退避时更新统一系统状态。
+- 周期 MQTT 上报和 WiFi 状态周期检查改为读取 `system_state_get_mqtt_ready()`。
+
+### 37.2 状态边界
+
+```text
+esp_at.c
+  -> 解析/判断 MQTT 连接状态
+  -> system_state_set_mqtt_ready()
+
+其他模块
+  -> system_state_get_mqtt_ready()
+  -> system_state_get(&snapshot)
+```
+
+本轮只迁移状态所有权，没有改变 MQTT 恢复流程、重试间隔和上报逻辑。
+当前还没有 LED 或显示消费者使用 `mqtt_ready`，接口先作为统一系统状态的一部分保留。
+
+### 37.3 构建验证
+
+- 使用 `UV4 -b` 构建 `Target_AC6`：0 Error、0 Warning。
+- 当前 Program Size：
+  `Code=34386 RO-data=16262 RW-data=1336 ZI-data=12960`。
+- 构建日志：`build_log_mqtt_state.txt`。
+- 相比时间/天气服务提交（Code=34350）增加约 36 bytes，RAM 不变。
+
+### 37.4 当前边界
+
+- MQTT 恢复状态机仍完全位于 `esp_at.c`；
+- `mqtt_ready` 暂无显示或 LED 消费者；
+- 本轮尚未做真机回归，重点验证 MQTT 初次连接、断线恢复、
+  上报暂停/恢复和 PC 下行回执不受影响。
+
+### 37.5 下一个建议
+
+先真机验证 MQTT 初次连接和恢复流程。通过后，再决定是否新增 MQTT 状态
+显示消费者，或继续拆分 `esp_at.c` 内的 MQTT 恢复状态机；不要在没有状态
+消费者的前提下继续扩大 UI 改动。
