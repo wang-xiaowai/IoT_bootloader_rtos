@@ -198,31 +198,6 @@ void esp_at_init(void)
 		g_periodic_check_flow[i].last_run=xTaskGetTickCount()-g_periodic_check_flow[i].interval_ms;
 	}
 }
-/*，
-解析时间信息，显示当前的小时，分钟
-*/
-static bool esp_at_parse_time(cloud_time_t* time)
-{
-	/*
-	+CIPSNTPTIME:Wed Jun 24 10:30:00 2026
-  OK
-	*/
-	const char* p=strstr((const char*)g_at_response,"+CIPSNTPTIME:");			//用strstr定位
-	if(p==NULL)
-		return false;
-	unsigned int day,hour,minute,second,year;
-	if(sscanf(p,"+CIPSNTPTIME:%3s %3s %u %u:%u:%u %u",
-	time->week,time->month,&day,&hour,&minute,&second,&year)==7)			//sscanf寻找
-	{
-		time->day=(uint16_t)day;
-		time->hour=(uint16_t)hour;
-		time->minute=(uint16_t)minute;
-		time->second=(uint16_t)second;
-		time->year=(uint16_t)year;
-		return true;
-	}
-	return false;
-}
 /*
 解析wifi状态，有些消息跟信息，必须联网才能显示跟获取
 */
@@ -271,122 +246,6 @@ static bool esp_at_parse_mqtt_state(uint8_t* state)
 		return false;
 
 	*state=(uint8_t)(*p-'0');
-	return true;
-}
-/*
-解析天气状态，用于显示天气图标跟天气信息
-*/
-static bool esp_at_parse_cloud(cloud_weather_t* cloud)
-{
-	const char *p=strstr((const char*)g_at_response,"+HTTPCLIENT:");
-	const char *city_start;
-	const char *city_end;
-	const char *code_start;
-	const char *temperature_start;
-	unsigned int response_size=0;
-	unsigned int weather_code=0;
-	unsigned int temperature_value=0;
-	int temperature_sign=1;
-	uint8_t temperature_digits=0;
-	static uint32_t id=0;
-	cloud_weather_t result={0};
-
-	if(p==NULL)
-		return false;
-	p+=sizeof("+HTTPCLIENT:")-1;
-
-	/* 只读取长度字段，不依赖后面JSON的完整字段顺序。 */
-	if(sscanf(p,"%u,",&response_size)!=1 || response_size>0xFFFFU)
-		return false;
-
-	city_start=strstr(p,"\"name\":\"");
-	if(city_start==NULL)
-	{
-		usart_print("[w_err]city_start\n");
-		return false;
-	}
-	city_start+=sizeof("\"name\":\"")-1;
-	city_end=strchr(city_start,'"');
-	if(city_end==NULL)
-	{
-		usart_print("[w_err]city_end\n");
-		return false;
-	}
-	if((city_end-city_start)==7 && strncmp(city_start,"Maoming",7)==0)
-		result.city=CLOUD_CITY_MAOMING;
-	else if((city_end-city_start)==9 && strncmp(city_start,"Guangzhou",9)==0)
-		result.city=CLOUD_CITY_GUANGZHOU;
-	else
-	{
-		usart_print("[w_err]CITY_UNKNOWN\n");
-		result.city=CLOUD_CITY_UNKNOWN;
-	}
-	code_start=strstr(city_end,"\"code\":\"");
-	if(code_start==NULL)
-	{
-		usart_print("[w_err]code_start\n");
-		return false;
-	}
-	code_start+=sizeof("\"code\":\"")-1;
-
-	/* 天气代码最多两位，手动解析可以严格检查结束引号。 */
-	if(*code_start<'0' || *code_start>'9')
-	{
-		usart_print("[w_err]code_start_scope\n");
-		return false;
-	}
-	while(*code_start>='0' && *code_start<='9')
-	{
-		weather_code=weather_code*10U+(unsigned int)(*code_start-'0');
-		code_start++;
-	}
-	if(*code_start!='"')
-	{
-		usart_print("[w_err]code_start2\n");
-		return false;
-	}
-	if(weather_code>38U && weather_code!=99U)
-	{
-		usart_print("[w_err]weather_code\n");
-		return false;
-	}
-
-	temperature_start=strstr(code_start,"\"temperature\":\"");
-	if(temperature_start==NULL)
-	{
-		usart_print("[w_err]temperature_start\n");
-		return false;
-	}
-	temperature_start+=sizeof("\"temperature\":\"")-1;
-	if(*temperature_start=='-')
-	{
-		temperature_sign=-1;
-		temperature_start++;
-	}
-	while(*temperature_start>='0' && *temperature_start<='9')
-	{
-		temperature_value=temperature_value*10U+(unsigned int)(*temperature_start-'0');
-		if(temperature_value>99U)
-		{
-		usart_print("[w_err]temperature_value\n");
-		return false;
-		}
-		temperature_start++;
-		temperature_digits++;
-	}
-	if(temperature_digits==0U || *temperature_start!='\"' || temperature_value>99U)
-	{
-		usart_print("[w_err]temperature\n");
-		return false;
-	}
-
-	/* 先在局部变量中完成校验，避免失败时覆盖上一次正确天气。 */
-	result.size=(uint16_t)response_size;
-	result.cloud_code=(uint8_t)weather_code;
-	result.temperature=(int16_t)(temperature_sign*(int)temperature_value);
-	result.valid=1U;
-	result.update_id=id++;
-	*cloud=result;
 	return true;
 }
 /*
@@ -614,9 +473,7 @@ static bool esp_at_parse_at_ack(at_ack_t ack)
 			break;
 		case AT_ACK_TIME:
 		{
-			cloud_time_t tmp;
-			if(esp_at_parse_time(&tmp) &&
-			   cloud_data_publish_time(&tmp)==pdPASS)
+			if(cloud_data_ingest_time_response(g_at_response))
 			{
 				app_events_set(APP_EVT_TFT_DIRTY);
 				result=true;
@@ -625,9 +482,7 @@ static bool esp_at_parse_at_ack(at_ack_t ack)
 		}
 		case AT_ACK_CLOUD:
 		{
-			cloud_weather_t tmp;
-			if(esp_at_parse_cloud(&tmp) &&
-			   cloud_data_publish_weather(&tmp)==pdPASS)
+			if(cloud_data_ingest_weather_response(g_at_response))
 			{
 				app_events_set(APP_EVT_TFT_DIRTY);
 				result=true;

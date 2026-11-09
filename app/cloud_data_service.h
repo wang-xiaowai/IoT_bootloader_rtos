@@ -35,5 +35,7 @@ BaseType_t cloud_data_publish_time(const cloud_time_t *time);
 bool cloud_data_get_time(cloud_time_t *out);
 BaseType_t cloud_data_publish_weather(const cloud_weather_t *weather);
 bool cloud_data_get_weather(cloud_weather_t *out);
+bool cloud_data_ingest_time_response(const char *response);
+bool cloud_data_ingest_weather_response(const char *response);
 
 #endif

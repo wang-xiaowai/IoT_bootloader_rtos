@@ -1230,3 +1230,129 @@ esp_at.c
 先真机验证 MQTT 初次连接和恢复流程。通过后，再决定是否新增 MQTT 状态
 显示消费者，或继续拆分 `esp_at.c` 内的 MQTT 恢复状态机；不要在没有状态
 消费者的前提下继续扩大 UI 改动。
+
+
+## 38. 2026-11-09 时间/天气解析层拆分
+
+### 38.1 本轮实现
+
+- 新增 `app/cloud_data_parser.c/h`。
+- 把纯文本/JSON 解析从 AT 状态机移出：
+  - `cloud_data_parse_time(response, out)`；
+  - `cloud_data_parse_weather(response, out)`。
+- `esp_at.c` 不再包含天气字段扫描和解析实现，只负责：
+  - 取得完整 AT 响应；
+  - 调用解析器；
+  - 发布到 `cloud_data_service`；
+  - 发布成功后设置 TFT 脏位。
+- 解析失败不会覆盖 `cloud_data_service` 中上一份有效快照。
+- Keil 两个 Target 都已加入 `cloud_data_parser.c/h`。
+
+### 38.2 分层
+
+```text
+esp_at.c
+  -> AT 状态机和完整响应
+
+cloud_data_parser.c
+  -> 纯文本/JSON 字段解析
+
+cloud_data_service.c
+  -> 最新时间/天气快照
+
+ST7789
+  -> 读取快照并刷新
+```
+
+### 38.3 构建验证
+
+- 使用 `UV4 -b` 构建 `Target_AC6`：0 Error、0 Warning。
+- 当前 Program Size：
+  `Code=34410 RO-data=16262 RW-data=1336 ZI-data=12968`。
+- 构建日志：`build_log_cloud_parser.txt`。
+- 相比 MQTT 状态提交（Code=34386、ZI=12960）增加约 24 bytes Code、8 bytes ZI。
+
+### 38.4 当前边界
+
+- `esp_at.c` 仍保留 WiFi/MQTT 状态解析、AT ACK 解析和 MQTT 恢复状态机；
+- 解析器仍然依赖应用层云数据结构和日志接口；
+- 本轮尚未做真机回归，重点验证时间刷新、天气字段、非法字段拒绝和旧快照保留。
+
+### 38.5 下一个建议
+
+先验证时间/天气解析。通过后，下一步可以评估把 AT ACK / 异步事件解析
+从 `esp_at.c` 再收口一层；MQTT 恢复命令发送与 ACK 归属仍强耦合，继续拆分前
+需要先稳定传输层和 ACK 边界。
+
+
+## 39. 2026-11-09 模块收敛与 esp_at 边界审计
+
+### 39.1 为什么收敛
+
+第 38 节曾把时间/天气解析拆到 `cloud_data_parser.c/h`。复查后确认这是过度拆分：
+
+- 解析只有一个消费者；
+- 没有独立状态；
+- 和 `cloud_data_service` 属于同一数据域；
+- 只增加了文件数量和公开接口，没有降低跨模块依赖。
+
+因此第 39 节覆盖第 38 节的模块边界。
+
+### 39.2 本轮实现
+
+- 删除 `app/cloud_data_parser.c/h`。
+- 解析实现并回 `cloud_data_service.c`，改为文件内 `static` 函数。
+- `cloud_data_service` 对外只增加两个业务接口：
+  - `cloud_data_ingest_time_response(response)`；
+  - `cloud_data_ingest_weather_response(response)`。
+- `esp_at.c` 不再直接调用解析函数或发布队列，只把完整响应交给 ingest 接口。
+- Keil 两个 Target 已移除 `cloud_data_parser.c/h` 文件项。
+- 新增边界审计文档：
+  `docs/superpowers/specs/2026-11-09-esp-at-boundary-audit.md`。
+
+### 39.3 当前数据流
+
+```text
+esp_at.c
+  -> g_at_response
+  -> cloud_data_ingest_time_response()
+  -> cloud_data_ingest_weather_response()
+
+cloud_data_service.c
+  -> 内部解析
+  -> 最新快照队列
+
+ST7789
+  -> cloud_data_get_time()
+  -> cloud_data_get_weather()
+```
+
+### 39.4 构建验证
+
+- 使用 `UV4 -b` 构建 `Target_AC6`：0 Error、0 Warning。
+- 当前 Program Size：
+  `Code=34462 RO-data=16262 RW-data=1336 ZI-data=12968`。
+- 构建日志：`build_log_cloud_consolidate.txt`。
+- 相比第 38 节拆分版（Code=34410），Code 增加约 52 bytes；
+  这是 ingest 封装与模块合并后的结果，RAM 不变。
+
+### 39.5 当前模块原则
+
+暂停继续增加 app 小模块。新增模块至少满足一条：
+
+- 拥有独立状态；
+- 有多个消费者；
+- 隔离明确的外部协议；
+- 显著减少依赖或便于测试。
+
+### 39.6 下一阶段
+
+下一步不再新增 app 模块，而是在 `esp_at.c` 内部整理职责：
+
+1. AT 命令发送、响应清理和 ACK 归属；
+2. WiFi 事件/状态处理；
+3. MQTT 下行事件和回执；
+4. MQTT 恢复状态机；
+5. 周期命令和 `AT_flow_task` 编排。
+
+在 AT 传输接口稳定前，不直接把 MQTT 恢复状态机拆成独立文件。

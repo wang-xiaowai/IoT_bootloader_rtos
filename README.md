@@ -106,7 +106,8 @@ USART2 发送也改为异步：
 
 时间和天气数据统一由 `app/cloud_data_service.c` 管理：
 
-- `esp_at.c` 解析 `+CIPSNTPTIME` 和 `+HTTPCLIENT` 后发布最新快照；
+- `esp_at.c` 把 `+CIPSNTPTIME` / `+HTTPCLIENT` 响应交给 `cloud_data_ingest_*()`；
+- 纯文本/JSON 解析作为 `cloud_data_service.c` 的内部静态实现，不单独成模块；
 - ST7789 显示任务通过 `cloud_data_get_time()` / `cloud_data_get_weather()` 读取；
 - 时间和天气各使用长度 1 的队列，读取端 `peek`，保留最新值而不取走；
 - `esp_time_t` / `esp_cloud_t` 和对应队列已从 `bsp/esp_at` 移到应用服务。
