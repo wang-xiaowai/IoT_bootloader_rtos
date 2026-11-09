@@ -102,6 +102,13 @@ USART2 发送也改为异步：
 - OLED、ST7789 和 AT 模块都通过 `sensor_get_latest()` 读取同一份快照；
 - AT 模块不再维护单独的 MQTT 温湿度全局变量，MQTT 报文直接读取传感器服务。
 
+时间和天气数据统一由 `app/cloud_data_service.c` 管理：
+
+- `esp_at.c` 解析 `+CIPSNTPTIME` 和 `+HTTPCLIENT` 后发布最新快照；
+- ST7789 显示任务通过 `cloud_data_get_time()` / `cloud_data_get_weather()` 读取；
+- 时间和天气各使用长度 1 的队列，读取端 `peek`，保留最新值而不取走；
+- `esp_time_t` / `esp_cloud_t` 和对应队列已从 `bsp/esp_at` 移到应用服务。
+
 应用事件组由 `app/app_events.c` 管理：
 
 - `APP_EVT_OLED_DIRTY` / `APP_EVT_TFT_DIRTY` 分别唤醒两个显示任务；

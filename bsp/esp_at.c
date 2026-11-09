@@ -11,6 +11,7 @@
 #include "log_service.h"
 #include "sensor_service.h"
 #include "system_state.h"
+#include "cloud_data_service.h"
 
 #define ESP_EVT_MQTT_DISCONNECTED  "+MQTTDISCONNECTED"
 
@@ -53,8 +54,6 @@ static void esp_at_set_wifi_state(wifi_state_t state)
 	}
 }
 
-static QueueHandle_t g_cloud_queue=NULL;
-static QueueHandle_t g_time_queue=NULL;
 static QueueHandle_t g_event_queue=NULL;
 static usart_t *g_esp_uart=NULL;
 
@@ -182,11 +181,9 @@ void esp_at_init(void)
 	g_esp_uart=board_uart_esp();
 	configASSERT(g_esp_uart!=NULL);
 
-	g_cloud_queue=xQueueCreate(1,sizeof(esp_cloud_t));
-	g_time_queue=xQueueCreate(1,sizeof(esp_time_t));
 	g_event_queue=xQueueCreate(8,sizeof(esp_event_t));
 
-	if(g_cloud_queue==NULL || g_time_queue==NULL || g_event_queue==NULL)
+	if(g_event_queue==NULL)
 	{
 		usart_print("queue creat err\n");
 	}
@@ -204,7 +201,7 @@ void esp_at_init(void)
 /*，
 解析时间信息，显示当前的小时，分钟
 */
-static bool esp_at_parse_time(esp_time_t* time)
+static bool esp_at_parse_time(cloud_time_t* time)
 {
 	/*
 	+CIPSNTPTIME:Wed Jun 24 10:30:00 2026
@@ -279,7 +276,7 @@ static bool esp_at_parse_mqtt_state(uint8_t* state)
 /*
 解析天气状态，用于显示天气图标跟天气信息
 */
-static bool esp_at_parse_cloud(esp_cloud_t* cloud)
+static bool esp_at_parse_cloud(cloud_weather_t* cloud)
 {
 	const char *p=strstr((const char*)g_at_response,"+HTTPCLIENT:");
 	const char *city_start;
@@ -292,7 +289,7 @@ static bool esp_at_parse_cloud(esp_cloud_t* cloud)
 	int temperature_sign=1;
 	uint8_t temperature_digits=0;
 	static uint32_t id=0;
-	esp_cloud_t result={0};
+	cloud_weather_t result={0};
 
 	if(p==NULL)
 		return false;
@@ -316,13 +313,13 @@ static bool esp_at_parse_cloud(esp_cloud_t* cloud)
 		return false;
 	}
 	if((city_end-city_start)==7 && strncmp(city_start,"Maoming",7)==0)
-		result.city=ESP_CITY_MAOMING;
+		result.city=CLOUD_CITY_MAOMING;
 	else if((city_end-city_start)==9 && strncmp(city_start,"Guangzhou",9)==0)
-		result.city=ESP_CITY_GUANGZHOU;
+		result.city=CLOUD_CITY_GUANGZHOU;
 	else
 	{
 		usart_print("[w_err]CITY_UNKNOWN\n");
-		result.city=ESP_CITY_UNKNOWN;
+		result.city=CLOUD_CITY_UNKNOWN;
 	}
 	code_start=strstr(city_end,"\"code\":\"");
 	if(code_start==NULL)
@@ -391,20 +388,6 @@ static bool esp_at_parse_cloud(esp_cloud_t* cloud)
 	result.update_id=id++;
 	*cloud=result;
 	return true;
-}
-/*
-将天气信息的队列搬到out数据，用于屏幕显示
-*/
-bool esp_at_get_cloud(esp_cloud_t *out)
-{
-	return (xQueuePeek(g_cloud_queue,out,0)==pdPASS);
-}
-/*
-将时间信息的队列搬到out数据，用于屏幕显示
-*/
-bool esp_at_get_time(esp_time_t *out)
-{
-	return (xQueuePeek(g_time_queue,out,0)==pdPASS);
 }
 /*
  * AT receive path:
@@ -631,10 +614,10 @@ static bool esp_at_parse_at_ack(at_ack_t ack)
 			break;
 		case AT_ACK_TIME:
 		{
-			esp_time_t tmp;
-			if(esp_at_parse_time(&tmp))
+			cloud_time_t tmp;
+			if(esp_at_parse_time(&tmp) &&
+			   cloud_data_publish_time(&tmp)==pdPASS)
 			{
-				xQueueOverwrite(g_time_queue,&tmp);
 				app_events_set(APP_EVT_TFT_DIRTY);
 				result=true;
 			}
@@ -642,10 +625,10 @@ static bool esp_at_parse_at_ack(at_ack_t ack)
 		}
 		case AT_ACK_CLOUD:
 		{
-			esp_cloud_t tmp;
-			if(esp_at_parse_cloud(&tmp))
+			cloud_weather_t tmp;
+			if(esp_at_parse_cloud(&tmp) &&
+			   cloud_data_publish_weather(&tmp)==pdPASS)
 			{
-				xQueueOverwrite(g_cloud_queue,&tmp);
 				app_events_set(APP_EVT_TFT_DIRTY);
 				result=true;
 			}
@@ -1176,4 +1159,3 @@ void AT_flow_task(void)
 		return;
 	}
 }
-

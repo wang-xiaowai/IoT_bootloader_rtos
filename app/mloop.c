@@ -9,6 +9,7 @@
 #include "usart.h"
 #include "log_service.h"
 #include "esp_at.h"
+#include "cloud_data_service.h"
 #include "font_8x16.h"
 #include "font_16x32.h"
 #include "font_cn_16x16.h"
@@ -154,7 +155,7 @@ static weather_visual_t dashboard_weather_visual(uint8_t code)
 	return WEATHER_VISUAL_UNKNOWN;
 }
 
-static void dashboard_show_city(esp_city_t city)
+static void dashboard_show_city(cloud_city_t city)
 {
 	cn_char_t city_name[2]={CN_WEI,CN_ZHI};
 	cn_text_t province;
@@ -163,11 +164,11 @@ static void dashboard_show_city(esp_city_t city)
 	province.chars=province_chars;
 	province.length=2U;
 
-	if(city==ESP_CITY_MAOMING)
+	if(city==CLOUD_CITY_MAOMING)
 	{
 		city_name[0]=CN_MAO;
 		city_name[1]=CN_MING;
-	}else if(city==ESP_CITY_GUANGZHOU)
+	}else if(city==CLOUD_CITY_GUANGZHOU)
 	{
 		city_name[0]=CN_GUANG;
 		city_name[1]=CN_ZHOU;
@@ -444,8 +445,8 @@ static void oled_task(void)
 
 static void st7789_task(void)
 {
-	static esp_time_t now={0};
-	esp_at_get_time(&now);
+	static cloud_time_t now={0};
+	cloud_data_get_time(&now);
 	static uint8_t layout_ready=0U;
 	static uint8_t last_wifi_connected=0xFFU;
 	static uint8_t last_time_valid=0xFFU;
@@ -460,7 +461,7 @@ static void st7789_task(void)
 	uint8_t month=dashboard_month_number(now.month);
 	uint8_t time_valid=(now.year!=0U && month!=0U) ? 1U:0U;
 	char text[16];
-	esp_cloud_t cloud;
+	cloud_weather_t cloud;
 
 	sensor_sample_t sample = { 0 };
 	BaseType_t has_sample;
@@ -586,7 +587,7 @@ static void st7789_task(void)
 		last_sensor_valid=sensor_valid;
 	}
 	/* 通过队列，拿到天气信息，保证原子性，界面显示天气信息。 */
-	if(esp_at_get_cloud(&cloud) && cloud.update_id!=last_weather_update)
+	if(cloud_data_get_weather(&cloud) && cloud.update_id!=last_weather_update)
 	{
 		cn_text_t weather=dashboard_weather_text(cloud.cloud_code);
 		st7789_set_color(129U,190U,227U,205U,DASH_WEATHER_BG);

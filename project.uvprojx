@@ -885,6 +885,16 @@
               <FilePath>.\app\debug_action.h</FilePath>
             </File>
             <File>
+              <FileName>cloud_data_service.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\app\cloud_data_service.c</FilePath>
+            </File>
+            <File>
+              <FileName>cloud_data_service.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>.\app\cloud_data_service.h</FilePath>
+            </File>
+            <File>
               <FileName>font_8x16.h</FileName>
               <FileType>5</FileType>
               <FilePath>.\app\font_8x16.h</FilePath>
@@ -1866,6 +1876,16 @@
               <FileName>debug_action.h</FileName>
               <FileType>5</FileType>
               <FilePath>.\app\debug_action.h</FilePath>
+            </File>
+            <File>
+              <FileName>cloud_data_service.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\app\cloud_data_service.c</FilePath>
+            </File>
+            <File>
+              <FileName>cloud_data_service.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>.\app\cloud_data_service.h</FilePath>
             </File>
             <File>
               <FileName>font_8x16.h</FileName>

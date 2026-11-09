@@ -1122,3 +1122,61 @@ ST7789 显示任务
 
 目标是把 `esp_time_t`、`esp_cloud_t` 和对应队列从 `bsp/esp_at` 移到应用层服务，
 让显示层不再为了读时间/天气而依赖 AT 协议模块。
+
+
+## 36. 2026-11-09 时间与天气数据服务化
+
+### 36.1 本轮实现
+
+- 新增 `app/cloud_data_service.c/h`。
+- 把应用数据从 AT 协议模块移出：
+  - `esp_time_t` -> `cloud_time_t`；
+  - `esp_cloud_t` -> `cloud_weather_t`；
+  - `ESP_CITY_*` -> `CLOUD_CITY_*`；
+  - 删除 `esp_at_get_time()` / `esp_at_get_cloud()`；
+  - 删除 `esp_at.c` 内部的 `g_time_queue` / `g_cloud_queue`。
+- AT 模块只负责解析和发布：
+  - `esp_at.c` 解析成功后调用 `cloud_data_publish_time()`；
+  - 天气解析成功后调用 `cloud_data_publish_weather()`；
+  - 发布成功后才设置 `APP_EVT_TFT_DIRTY`。
+- ST7789 显示任务改为消费应用服务：
+  - `cloud_data_get_time()`；
+  - `cloud_data_get_weather()`。
+- `User/main.c` 在 `board_init()` 前调用 `cloud_data_service_init()`。
+
+### 36.2 数据流
+
+```text
+ESP-AT 响应
+  -> esp_at.c 解析
+  -> cloud_data_service 发布最新快照
+
+ST7789 显示任务
+  -> cloud_data_service_get_time()
+  -> cloud_data_service_get_weather()
+```
+
+时间、天气各使用长度 1 的队列邮箱（`xQueueOverwrite` + `xQueuePeek`），
+只保留最新值，允许多个消费者读取同一份快照。
+
+### 36.3 构建验证
+
+- 使用 `UV4 -b` 构建 `Target_AC6`：0 Error、0 Warning。
+- 当前 Program Size：
+  `Code=34350 RO-data=16262 RW-data=1336 ZI-data=12960`。
+- 构建日志：`build_log_cloud_data.txt`。
+- 相比按键里程碑（Code=34198）增加约 152 bytes，RAM 不变。
+
+### 36.4 当前边界
+
+- `esp_at.c` 仍负责 AT 状态机、MQTT 恢复和云端数据解析；
+- 时间和天气服务只保存最新快照，不保存历史；
+- 本轮尚未做真机回归，重点验证时间刷新、天气城市/温度/图标刷新、
+  解析失败时旧快照保留、AT/MQTT 主流程不受影响；
+- `bsp/esp_at.h` 仍保留 AT 接收事件类型和协议接口。
+
+### 36.5 下一个建议
+
+先完成本轮真机回归并提交。通过后，再评估是否把 MQTT ready 纳入
+`system_state`，或继续拆分 `esp_at.c` 内部的 MQTT 状态；当前不要同时改动
+AT 状态机和数据服务。

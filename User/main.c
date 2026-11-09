@@ -12,6 +12,7 @@
 #include "log_service.h"
 #include "sensor_service.h"
 #include "system_state.h"
+#include "cloud_data_service.h"
 
 /*
  * RTOS 版入口：初始化外设 -> 建 7 个任务 -> 把控制权交给调度器。
@@ -236,6 +237,7 @@ int main()
 {
 	board_lowlevel_init();
 	system_state_init();
+	cloud_data_service_init();
 	board_init();
 
 	app_events_init();
