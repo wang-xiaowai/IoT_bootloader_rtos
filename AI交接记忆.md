@@ -1356,3 +1356,56 @@ ST7789
 5. 周期命令和 `AT_flow_task` 编排。
 
 在 AT 传输接口稳定前，不直接把 MQTT 恢复状态机拆成独立文件。
+
+
+## 40. 2026-11-09 统一 AT 命令启动路径
+
+### 40.1 本轮实现
+
+- 删除 `mqtt_clear_command_flags()`；它和 `clear_at_response_events()` 功能重复。
+- 在 `esp_at.c` 内部新增静态辅助函数 `at_send_command()`：
+  - 清理上一笔 ACK/ERROR/prompt；
+  - 清理 `g_at_response_len`；
+  - 发送 AT 命令；
+  - 按需记录 `g_wait_start`。
+- 所有同步 AT 命令启动点统一经过该入口：
+  - 启动流程 `AT_SEND`；
+  - 周期命令；
+  - MQTT 状态查询；
+  - MQTT 重新订阅；
+  - MQTT 完整重建；
+  - WiFi 重连；
+  - MQTT 属性回执。
+- 状态切换仍留在原调用点，`esp_at.h` 对外接口不变。
+
+### 40.2 为什么这样做
+
+之前同一组操作在多处手工重复：
+
+```text
+clear_at_response_events();
+usart_send_string(...);
+g_wait_start=xTaskGetTickCount();
+```
+
+一旦某个路径漏清旧 ACK 或漏记等待起点，就可能把上一条命令的 OK/ERROR
+错误归属给新命令。现在命令事务入口只有一个，后续拆 AT/MQTT 时边界更清楚。
+
+### 40.3 构建验证
+
+- 使用 `UV4 -b` 构建 `Target_AC6`：0 Error、0 Warning。
+- 当前 Program Size：
+  `Code=34310 RO-data=16262 RW-data=1336 ZI-data=12968`。
+- 构建日志：`build_log_at_command_path.txt`。
+- 相比模块收敛版（Code=34462）减少约 152 bytes，RAM 不变。
+
+### 40.4 当前边界
+
+- `esp_at.c` 仍持有 `g_at_events`、`g_at_response`、`g_wait_start` 和状态机；
+- MQTT 恢复状态机尚未迁移；
+- 本轮只统一命令启动，不改变命令表、超时值、重试节奏和 MQTT 状态转换。
+
+### 40.5 下一个建议
+
+下一步继续在 `esp_at.c` 内部收口 ACK 等待/错误归属的读取逻辑，仍不新增文件；
+等发送、清响应、等待 ACK、处理 ERROR 四个边界稳定后，再评估 MQTT 恢复模块化。

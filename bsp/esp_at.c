@@ -67,6 +67,7 @@ static char g_mqtt_event_buf[MQTT_EVENT_BUF_SIZE];
 static uint8_t g_mqtt_event_ready=0U;
 
 static void clear_at_response_events(void);
+static void at_send_command(const char *command,bool record_wait_start);
 
 //项目表
 // matt_token 见 bsp/secrets.h（该文件不提交）
@@ -227,8 +228,7 @@ static bool esp_at_parse_wifi_state(void)
 */
 static void esp_at_reconnect_wifi(void)
 {
-	clear_at_response_events();
-	usart_send_string(g_esp_uart,g_flow[3].cmd);
+	at_send_command(g_flow[3].cmd,false);
 }
 /*
  * 解析 AT+MQTTCONN? 返回的 LinkID 0 状态。
@@ -436,8 +436,7 @@ static void esp_at_ack_mqtt_set(const char* id)
 	// 发送 AT 命令
 	static char cmd[256];
 	sprintf(cmd, "AT+MQTTPUB=0,\"%s\",\"%s\",0,0\r\n", ack_topic, ack_payload);
-	clear_at_response_events();
-	usart_send_string(g_esp_uart, cmd);
+	at_send_command(cmd,false);
 }
 /*
 esp回应消息判断
@@ -508,20 +507,24 @@ static uint8_t g_step=0,boot_done=0;
 static uint32_t  g_wait_start=0;
 static int8_t   active_idx=-1;
 
+/*
+ * 所有需要等待 ACK 的同步 AT 命令都从同一入口启动：
+ * 先清掉上一条命令遗留的 ACK/ERROR/prompt 和响应长度，再发送并记录等待起点。
+ * WiFi 重连和 MQTT 回执有各自的等待计时，因此可只清响应和发送，不覆盖 g_wait_start。
+ */
+static void at_send_command(const char *command,bool record_wait_start)
+{
+	clear_at_response_events();
+	(void)usart_send_string(g_esp_uart,command);
+	if(record_wait_start)
+		g_wait_start=xTaskGetTickCount();
+}
+
 static mqtt_recovery_state_t g_mqtt_recovery_state=MQTT_REC_IDLE;
 static uint8_t g_mqtt_query_failures=0U;
 static uint8_t g_mqtt_auto_reconnect_waited=0U;
 static uint32_t g_mqtt_retry_at=0U;
 static uint32_t g_mqtt_rebuild_retry_ms=MQTT_REBUILD_RETRY_MIN_MS;
-
-/* 每次发送新命令前清掉旧命令标志，避免把迟到的响应误认为本次ACK。 */
-static void mqtt_clear_command_flags(void)
-{
-	g_at_events &= ~AT_EVT_ACK;
-	g_at_events &= ~AT_EVT_ERROR;
-	g_at_events &= ~AT_EVT_PROMPT;
-	g_at_response_len=0U;
-}
 
 static void mqtt_recovery_complete(void)
 {
@@ -602,9 +605,7 @@ static bool run_mqtt_recovery(void)
 			/* 有符号差值判断截止时间，xTaskGetTickCount()回绕后仍然有效。 */
 			if(system_state_get_wifi()!=WIFI_STATE_CONNECTED || (int32_t)(xTaskGetTickCount()-g_mqtt_retry_at)<0)
 				return false;
-			mqtt_clear_command_flags();
-			usart_send_string(g_esp_uart,"AT+MQTTCONN?\r\n");
-			g_wait_start=xTaskGetTickCount();
+			at_send_command("AT+MQTTCONN?\r\n",true);
 			g_mqtt_recovery_state=MQTT_REC_QUERY_ACK;
 			return true;
 
@@ -627,9 +628,7 @@ static bool run_mqtt_recovery(void)
 				else if(mqtt_state==4U || mqtt_state==5U)
 				{
 					/* MQTT链路已恢复，但没有确认订阅，只补发订阅命令。 */
-					mqtt_clear_command_flags();
-					usart_send_string(g_esp_uart,g_flow[BOOT_STEP_MQTT_SUBSCRIBE].cmd);
-					g_wait_start=xTaskGetTickCount();
+					at_send_command(g_flow[BOOT_STEP_MQTT_SUBSCRIBE].cmd,true);
 					g_mqtt_recovery_state=MQTT_REC_SUBSCRIBE_ACK;
 				}
 				else if(mqtt_state==3U && !g_mqtt_auto_reconnect_waited)
@@ -687,9 +686,7 @@ static bool run_mqtt_recovery(void)
 			if(system_state_get_wifi()!=WIFI_STATE_CONNECTED || (int32_t)(xTaskGetTickCount()-g_mqtt_retry_at)<0)
 				return false;
 			command=&g_flow[g_step];
-			mqtt_clear_command_flags();
-			usart_send_string(g_esp_uart,command->cmd);
-			g_wait_start=xTaskGetTickCount();
+			at_send_command(command->cmd,true);
 			g_mqtt_recovery_state=MQTT_REC_REBUILD_ACK;
 			return true;
 
@@ -743,9 +740,7 @@ static void run_boot_flow(void)
 		switch(g_state)
 		{
 			case AT_SEND:
-				clear_at_response_events();
-				usart_send_string(g_esp_uart,g_flow[g_step].cmd);		//发命令
-				g_wait_start=xTaskGetTickCount();					//开始计算时间
+				at_send_command(g_flow[g_step].cmd,true);
 				g_state=AT_WAIT_ACK;										//切换状态
 				static char buf[20];
 				snprintf(buf,sizeof(buf),"[boot]step:%d\n",g_step);
@@ -1003,9 +998,7 @@ void AT_flow_task(void)
 			if(!system_state_get_mqtt_ready())continue;					//恢复完成前暂停上报，避免连续ERROR
 			if(!esp_at_build_mqtt_report())continue;	//没有有效DHT11数据时跳过
 		}
-		clear_at_response_events();
-		usart_send_string(g_esp_uart,p->cmd);
-		g_wait_start=xTaskGetTickCount();			//发完命令开始等待的时间，用于计算命令响应超时，而不是多久发一次命令
+		at_send_command(p->cmd,true);
 		active_idx=i;
 		static char buf[30];
 		snprintf(buf,sizeof(buf),"[periodic]active_idx:%d\n",active_idx);
