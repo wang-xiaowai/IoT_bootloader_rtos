@@ -1409,3 +1409,54 @@ g_wait_start=xTaskGetTickCount();
 
 下一步继续在 `esp_at.c` 内部收口 ACK 等待/错误归属的读取逻辑，仍不新增文件；
 等发送、清响应、等待 ACK、处理 ERROR 四个边界稳定后，再评估 MQTT 恢复模块化。
+
+
+## 41. 2026-11-10 统一 AT 事件消费入口
+
+### 41.1 本轮实现
+
+- 在 `esp_at.c` 内部新增 `at_take_event(mask)`：
+  - 返回本次取到的 ACK/ERROR/prompt 位；
+  - 同时清除这些位；
+  - 不内置固定优先级，保留调用点原有判断顺序。
+- 所有直接的事件读取和清理统一改为 `at_take_event()`：
+  - `esp_at_parse_at_ack()`；
+  - MQTT 查询/订阅/重建；
+  - 启动流程；
+  - 周期命令；
+  - WiFi 重连；
+  - MQTT 属性回执。
+- `clear_at_response_events()` 也改为通过同一个消费入口清除 ACK/ERROR/prompt。
+- 事件生产端仍直接置位 `g_at_events`，因为生产端在 AT 任务内部，不需要额外抽象。
+
+### 41.2 保留的优先级
+
+统一接口没有改变各状态机的判断顺序：
+
+- prompt 命令：先看 prompt，并丢弃同时存在的 ACK；
+- `AT_ACK_OK_OR_ERR`：先看 ERROR；
+- 普通命令：先消费 ACK，再解析响应；
+- 异常处理：ACK 优先于 ERROR。
+
+这样既统一了消费入口，也避免为了“整齐”而改变原有行为。
+
+### 41.3 构建验证
+
+- 使用 `UV4 -b` 构建 `Target_AC6`：0 Error、0 Warning。
+- 当前 Program Size：
+  `Code=34214 RO-data=16262 RW-data=1336 ZI-data=12968`。
+- 构建日志：`build_log_at_event_consumer.txt`。
+- 相比统一命令启动版（Code=34310）减少约 96 bytes，RAM 不变。
+
+### 41.4 当前边界
+
+- `g_at_events` 仍由 AT 任务独占，ISR 不直接访问；
+- 事件生产端仍直接置位；
+- MQTT 恢复状态机仍留在 `esp_at.c`；
+- 本轮没有改变命令表、超时值和重试节奏。
+
+### 41.5 下一个建议
+
+AT 命令的开始和结果消费两端已经统一。下一步可以在 `esp_at.c` 内部继续整理
+“等待结果/超时判断”的重复逻辑，仍不新增文件；等 WiFi、MQTT 和周期命令都
+通过同一套事务边界后，再评估 MQTT 恢复模块化。

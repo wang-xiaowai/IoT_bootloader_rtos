@@ -74,7 +74,8 @@ USART2 ISR 不再解析 `OK`、`ERROR`、`>` 或 MQTT 文本；`rxbuf`、`rx_len
 和 1024 B 的行缓冲；MQTT 下行单缓冲仍保留，但归属 `esp_at.c`。
 
 AT 同步命令统一从 `at_send_command()` 启动：先清理上一笔 ACK/ERROR/prompt
-和响应缓冲，再发送命令并按需记录等待起点，避免不同调用点漏清旧响应。
+和响应缓冲，再发送命令并按需记录等待起点。ACK/ERROR/prompt 通过
+`at_take_event(mask)` 统一消费，调用点仍决定各自的判断优先级。
 
 USART2 发送也改为异步：
 
