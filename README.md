@@ -76,6 +76,8 @@ USART2 ISR 不再解析 `OK`、`ERROR`、`>` 或 MQTT 文本；`rxbuf`、`rx_len
 AT 同步命令统一从 `at_send_command()` 启动：先清理上一笔 ACK/ERROR/prompt
 和响应缓冲，再发送命令并按需记录等待起点。ACK/ERROR/prompt 通过
 `at_take_event(mask)` 统一消费，调用点仍决定各自的判断优先级。
+等待超时通过 `at_time_elapsed()` / `at_command_timed_out()` 统一判断；
+WiFi 重连、MQTT 回执等待和 PC 下发回执已拆成 `esp_at.c` 内部独立处理函数。
 
 USART2 发送也改为异步：
 

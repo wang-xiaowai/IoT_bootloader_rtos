@@ -530,6 +530,16 @@ static void at_send_command(const char *command,bool record_wait_start)
 		g_wait_start=xTaskGetTickCount();
 }
 
+static bool at_time_elapsed(uint32_t start_tick,uint32_t timeout_ms)
+{
+	return ((uint32_t)(xTaskGetTickCount()-start_tick)>=timeout_ms);
+}
+
+static bool at_command_timed_out(uint32_t timeout_ms)
+{
+	return at_time_elapsed(g_wait_start,timeout_ms);
+}
+
 static mqtt_recovery_state_t g_mqtt_recovery_state=MQTT_REC_IDLE;
 static uint8_t g_mqtt_query_failures=0U;
 static uint8_t g_mqtt_auto_reconnect_waited=0U;
@@ -661,7 +671,7 @@ static bool run_mqtt_recovery(void)
 				mqtt_recovery_handle_query_failure();
 				return true;
 			}
-			if((xTaskGetTickCount()-g_wait_start)>=2000U)
+			if(at_command_timed_out(2000U))
 			{
 				usart_print("[mqtt_r]ack timeout\n");
 				mqtt_recovery_handle_query_failure();
@@ -681,7 +691,7 @@ static bool run_mqtt_recovery(void)
 				mqtt_recovery_begin_rebuild();
 				return true;
 			}
-			if((xTaskGetTickCount()-g_wait_start)>=g_flow[BOOT_STEP_MQTT_SUBSCRIBE].timeout_ms)
+			if(at_command_timed_out(g_flow[BOOT_STEP_MQTT_SUBSCRIBE].timeout_ms))
 			{
 				usart_print("[mqtt_r]sub ack timeout\n");
 				mqtt_recovery_begin_rebuild();
@@ -717,7 +727,7 @@ static bool run_mqtt_recovery(void)
 				mqtt_recovery_schedule_rebuild_retry();
 				return true;
 			}
-			if((xTaskGetTickCount()-g_wait_start)>=command->timeout_ms)
+			if(at_command_timed_out(command->timeout_ms))
 			{
 				usart_print("[mqtt_r]reb ack timeout\n");
 				mqtt_recovery_schedule_rebuild_retry();
@@ -758,7 +768,7 @@ static void run_boot_flow(void)
 					usart_print("[boot]at ack:esp ack ok\n");
 					g_state=AT_SEND;
 					g_step++;
-				}else if((xTaskGetTickCount()-g_wait_start)>=g_flow[g_step].timeout_ms)		//超时
+				}else if(at_command_timed_out(g_flow[g_step].timeout_ms))		//超时
 				{
 					usart_print("[boot]at ack:esp ack timeout\n");
 					g_state=AT_SEND;
@@ -800,7 +810,7 @@ static void run_active_periodic(void)
 		else
 			p->last_run=xTaskGetTickCount();
 			active_idx=-1;			//串口空闲
-	}else if(xTaskGetTickCount()-g_wait_start>=p->timeout_ms)
+	}else if(at_command_timed_out(p->timeout_ms))
 	{
 		usart_print("timeout\n");
 		if(finished_idx==(int8_t)PERIODIC_MQTT_REPORT_INDEX)
@@ -839,85 +849,118 @@ static bool run_pc_push_mqtt(void)
 /*
  * 处理例外的任务，wifi断线，mqtt断线，mqtt下发
  */
+typedef struct
+{
+	uint8_t waiting;
+	uint32_t started_at;
+}at_mqtt_reply_wait_t;
+
+static at_mqtt_reply_wait_t g_mqtt_reply_wait={0};
+
+/*
+ * WiFi 主动重连和断线宽限。返回 true 表示本周期仍由 WiFi 处理占用。
+ */
+static bool at_process_wifi_reconnect(void)
+{
+	static uint8_t reconnect_waiting=0U;
+	static uint32_t reconnect_start=0U;
+	static uint8_t down_started=0U;
+	static uint32_t down_since=0U;
+
+	if(reconnect_waiting)
+	{
+		if(at_take_event(AT_EVT_ACK))
+		{
+			esp_at_set_wifi_state(WIFI_STATE_CONNECTED);
+			reconnect_waiting=0U;
+		}
+		else if(at_take_event(AT_EVT_ERROR))
+		{
+			reconnect_waiting=0U;
+		}
+		else if(at_time_elapsed(reconnect_start,3000U))
+		{
+			reconnect_waiting=0U;
+		}
+		return true;
+	}
+
+	if(system_state_get_wifi()!=WIFI_STATE_CONNECTED &&
+	   system_state_get_wifi()!=WIFI_STATE_CONNECTING)
+	{
+		if(!down_started)
+		{
+			down_started=1U;
+			down_since=xTaskGetTickCount();
+			usart_print("[wifi]down timer start\n");
+		}
+
+		/* 先给 ESP 自己重连的宽限窗口，超时后才由 STM32 主动发命令。 */
+		if(!at_time_elapsed(down_since,WIFI_AUTO_RECONNECT_GRACE_MS))
+			return true;
+
+		down_started=0U;
+		usart_print("[periodic]wifi_checking:wifi disconnect\n");
+		esp_at_reconnect_wifi();
+		reconnect_waiting=1U;
+		reconnect_start=xTaskGetTickCount();
+		return true;
+	}
+
+	down_started=0U;
+	return false;
+}
+
+/*
+ * MQTT 属性回执等待。只在有回执事务时占用本周期。
+ */
+static bool at_process_mqtt_reply_wait(void)
+{
+	if(!g_mqtt_reply_wait.waiting)
+		return false;
+
+	if(at_take_event(AT_EVT_ACK))
+	{
+		g_mqtt_reply_wait.waiting=0U;
+	}
+	else if(at_take_event(AT_EVT_ERROR))
+	{
+		g_mqtt_reply_wait.waiting=0U;
+		mqtt_recovery_request();
+	}
+	else if(at_time_elapsed(g_mqtt_reply_wait.started_at,1500U))
+	{
+		g_mqtt_reply_wait.waiting=0U;
+		mqtt_recovery_request();
+	}
+	return true;
+}
+
+/*
+ * 等待 MQTT 属性回执阶段的发送动作。
+ */
+static bool at_process_mqtt_downlink(void)
+{
+	if(!parse_mqtt_set_state_flag)
+		return false;
+
+	parse_mqtt_set_state_flag=0;
+	esp_at_ack_mqtt_set(id_str);
+	g_mqtt_reply_wait.waiting=1U;
+	g_mqtt_reply_wait.started_at=xTaskGetTickCount();
+	return true;
+}
+
 static bool run_exception_condition(void)
 {
-	static uint8_t g_wifi_reconnect_waiting=0;
-	static uint32_t g_wifi_reconnect_start=0;
-	
-	static uint8_t  g_wifi_down_started=0U;      /* 有没有开始算断线时间 */
-	static uint32_t g_wifi_down_since=0U;        /* 第一次看到断开的时刻 */
-	
-	if(g_wifi_reconnect_waiting)		//重连wifi命令已发，占用串口
-	{
-		if(at_take_event(AT_EVT_ACK))				//收到 OK
-		{
-			esp_at_set_wifi_state(WIFI_STATE_CONNECTED);				//这里直接操作了g_wifi_state，本来g_wifi_state只由esp_at_parse_at_ack置位的
-			g_wifi_reconnect_waiting=0;
-		}else if(at_take_event(AT_EVT_ERROR))
-		{
-			g_wifi_reconnect_waiting=0;
-		}else if(xTaskGetTickCount()-g_wifi_reconnect_start>=3000)		//连接wifi给三秒超时时间
-		{
-			g_wifi_reconnect_waiting=0;
-		}
-		return true;				//等ack期间不发命令
-	}
-	
-	if(system_state_get_wifi()!=WIFI_STATE_CONNECTED && system_state_get_wifi()!=WIFI_STATE_CONNECTING)		//wifi状态非连接&&也不在重连状态
-	{
-		if(!g_wifi_down_started)
-    {
-        g_wifi_down_started=1U;
-        g_wifi_down_since=xTaskGetTickCount();       /* 第一次看到断开，起算 */
-				usart_print("[wifi]down timer start\n");     /* 只加这一行 */
-    }
-
-    if((xTaskGetTickCount()-g_wifi_down_since)<WIFI_AUTO_RECONNECT_GRACE_MS)
-        return true;                                  /* 宽限期内 —— 先让 ESP 自己重连 */
-
-    /* 宽限期用完还是断的，才轮到我们动手 */
-    g_wifi_down_started=0U;
-		usart_print("[periodic]wifi_checking:wifi disconnect\n");
-		esp_at_reconnect_wifi();			//尝试重连
-		g_wifi_reconnect_waiting=1;
-		g_wifi_reconnect_start=xTaskGetTickCount();
+	if(at_process_wifi_reconnect())
 		return true;
-	}
-	
-	 g_wifi_down_started=0U;      /* 连上了（或正在连接），把计时清掉 */
-	
-	static uint8_t g_mqtt_reply_waiting=0;		//设备端ack状态，是否需要等ok
-	static uint32_t g_mqtt_reply_start=0;			//开始时间，用于超时判断
-	
-	if(g_mqtt_reply_waiting)			//设备端ack了，需要等esp响应ok
-	{
-		if(at_take_event(AT_EVT_ACK))				//ESP 返回 OK
-		{
-			g_mqtt_reply_waiting=0;
-		}else if(at_take_event(AT_EVT_ERROR))
-		{
-			g_mqtt_reply_waiting=0;
-			mqtt_recovery_request();
-		}else if(xTaskGetTickCount()-g_mqtt_reply_start>=1500)		//超时了
-		{
-			g_mqtt_reply_waiting=0;
-			mqtt_recovery_request();
-		}
-		return true;				//等ack期间不发命令
-	}
-
-	/* 恢复命令有串口所有权时立即返回；仅等待退避时间时不阻塞普通任务。 */
-	if(run_mqtt_recovery())return true;
-	
-	/* MQTT订阅,没有任务占用串口，处理pc下发命令 */
-	if(parse_mqtt_set_state_flag)
-	{
-		parse_mqtt_set_state_flag=0;
-		esp_at_ack_mqtt_set(id_str);
-		g_mqtt_reply_waiting=1;
-		g_mqtt_reply_start=xTaskGetTickCount();
+	if(at_process_mqtt_reply_wait())
 		return true;
-	}
+	if(run_mqtt_recovery())
+		return true;
+	if(at_process_mqtt_downlink())
+		return true;
 	return false;
 }
 

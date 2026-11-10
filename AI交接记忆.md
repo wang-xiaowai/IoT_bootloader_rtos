@@ -1460,3 +1460,56 @@ g_wait_start=xTaskGetTickCount();
 AT 命令的开始和结果消费两端已经统一。下一步可以在 `esp_at.c` 内部继续整理
 “等待结果/超时判断”的重复逻辑，仍不新增文件；等 WiFi、MQTT 和周期命令都
 通过同一套事务边界后，再评估 MQTT 恢复模块化。
+
+
+## 42. 2026-11-10 拆分异常处理并统一超时判断
+
+### 42.1 本轮实现
+
+- 在 `esp_at.c` 内部新增：
+  - `at_time_elapsed(start_tick, timeout_ms)`；
+  - `at_command_timed_out(timeout_ms)`。
+- 所有 AT 命令等待和自定义等待都使用统一超时入口。
+- 原来的 `run_exception_condition()` 拆成三个内部处理函数：
+  - `at_process_wifi_reconnect()`；
+  - `at_process_mqtt_reply_wait()`；
+  - `at_process_mqtt_downlink()`。
+- `run_exception_condition()` 只保留原来的调用顺序：
+  - WiFi 重连；
+  - MQTT 回执等待；
+  - MQTT 恢复；
+  - PC 下发回执。
+- MQTT 回执等待状态从函数内静态变量提升为文件内结构体
+  `g_mqtt_reply_wait`，便于发送阶段和等待阶段共享。
+
+### 42.2 为什么这样做
+
+拆分前，一个函数同时持有：
+
+- WiFi 断线宽限和主动重连；
+- MQTT 属性回执等待；
+- MQTT 恢复调用；
+- PC 下发后的回执发送。
+
+这会导致很难判断当前 AT 串口被哪一类事务占用。拆分后状态所有权明确，
+并且不改变调用顺序、超时值和事件优先级。
+
+### 42.3 构建验证
+
+- 使用 `UV4 -b` 构建 `Target_AC6`：0 Error、0 Warning。
+- 当前 Program Size：
+  `Code=34246 RO-data=16262 RW-data=1336 ZI-data=12960`。
+- 构建日志：`build_log_at_exception_split.txt`。
+- 相比统一事件消费版（Code=34214、ZI=12968）增加约 32 bytes Code，
+  ZI 减少 8 bytes。
+
+### 42.4 当前边界
+
+- WiFi、MQTT 回执、MQTT 恢复仍在同一个 `esp_at.c`；
+- 拆分只是内部函数边界，没有改变 AT 协议流程；
+- 下一步仍需先稳定 `AT_flow_task` 的编排和 MQTT 恢复接口，再考虑模块化。
+
+### 42.5 下一个建议
+
+继续在 `esp_at.c` 内部整理 `AT_flow_task()`：把异步事件处理、启动流程、
+异常处理和周期命令调度分开，仍不新增文件，也不移动 MQTT 恢复状态机。
