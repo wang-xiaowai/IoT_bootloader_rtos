@@ -82,6 +82,8 @@ AT 事务，因此 WiFi 重连和 MQTT 属性回执也复用该时间基准；Wi
 WiFi 重连、MQTT 回执等待和 PC 下发回执已拆成 `esp_at.c` 内部独立处理函数。
 `AT_flow_task()` 也已拆成异步事件、PC 下发捕获、活动周期、MQTT 断开、
 异常处理和周期调度几个内部阶段，任务入口只保留原顺序编排。
+WiFi/MQTT 异步事件字符串统一由 `ESP_EVT_*` 宏定义；MQTT 断开通知先用
+`g_mqtt_disconnect_pending` 锁存，等启动流程和活动命令释放 AT 串口后再触发恢复。
 
 USART2 发送也改为异步：
 

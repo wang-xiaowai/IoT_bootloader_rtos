@@ -1618,3 +1618,48 @@ AT 命令的开始和结果消费两端已经统一。下一步可以在 `esp_at
 
 暂时停止继续拆小结构，优先评估是否真正需要 MQTT 独立模块。只有确认 AT
 传输层需要多个并发事务或独立测试时，再引入事务对象；否则继续拆只会增加抽象。
+
+
+## 44. 2026-11-11 统一异步事件宏与 MQTT 断开锁存
+
+### 44.1 本轮实现
+
+- 所有 ESP 异步事件字符串统一使用宏：
+  - `ESP_EVT_MQTT_DISCONNECTED`；
+  - `ESP_EVT_WIFI_CONNECTED`；
+  - `ESP_EVT_WIFI_GOT_IP`；
+  - `ESP_EVT_WIFI_DISCONNECT`。
+- `esp_at_is_async_line()` 和 `at_process_async_events()` 都使用同一组宏。
+- `g_mqtt_disc_evt` 改名为 `g_mqtt_disconnect_pending`，明确它是延迟锁存，
+  而不是普通系统状态。
+
+### 44.2 为什么不直接调用 mqtt_recovery_request()
+
+MQTT 断开事件在 `at_process_async_events()` 中收到，但此时不能立刻启动恢复：
+
+- 启动流程可能尚未完成；
+- 当前可能有活动周期命令仍占用 AT 串口；
+- `run_boot_flow()` 成功结束会调用 `mqtt_recovery_complete()`。
+
+因此事件先锁存，等到 `AT_flow_task()` 完成启动和活动命令仲裁后，由
+`at_process_mqtt_disconnect()` 在安全点调用 `mqtt_recovery_request()`。
+直接调用会改变启动阶段的恢复语义，所以本轮保留延迟处理。
+
+### 44.3 构建验证
+
+- 使用 `UV4 -b` 构建 `Target_AC6`：0 Error、0 Warning。
+- 当前 Program Size：
+  `Code=34254 RO-data=16262 RW-data=1336 ZI-data=12944`。
+- 构建日志：`build_log_async_event_macros.txt`。
+- 与当前基线相比尺寸不变，只改善命名和事件字符串一致性。
+
+### 44.4 当前边界
+
+- MQTT 断开仍是单 bit 锁存，多次断开事件合并为一次恢复请求；
+- WiFi 事件直接用 `system_state` 更新，不额外锁存；
+- 异步事件匹配仍区分 WiFi 的完整字符串匹配和 MQTT 前缀匹配。
+
+### 44.5 下一个建议
+
+下一步可以让 `at_process_async_events()` 返回本轮是否出现 MQTT 断开事件，
+但仍然只在 `AT_flow_task()` 的安全点触发恢复，不再新增全局状态。

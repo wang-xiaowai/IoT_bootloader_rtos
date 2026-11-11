@@ -14,6 +14,9 @@
 #include "cloud_data_service.h"
 
 #define ESP_EVT_MQTT_DISCONNECTED  "+MQTTDISCONNECTED"
+#define ESP_EVT_WIFI_CONNECTED     "WIFI CONNECTED"
+#define ESP_EVT_WIFI_GOT_IP        "WIFI GOT IP"
+#define ESP_EVT_WIFI_DISCONNECT    "WIFI DISCONNECT"
 
 #define AT_RESPONSE_MAX 1024U
 #define AT_LINE_MAX 1024U
@@ -147,7 +150,8 @@ typedef struct{
 #define MQTT_REPORT_COMMAND_SIZE 256U
 
 static char g_mqtt_report_cmd[MQTT_REPORT_COMMAND_SIZE];
-static uint8_t g_mqtt_disc_evt=0U;
+/* MQTT 断开事件先锁存，等启动流程和活动命令让出 AT 串口后再触发恢复。 */
+static uint8_t g_mqtt_disconnect_pending=0U;
 static uint32_t g_wifi_evt_at=0U;      /* 最近一条 WiFi 异步事件到达的时刻 */
 
 /* 将最新温湿度拼成OneNET OneJSON属性上报命令。 */
@@ -293,9 +297,9 @@ static bool esp_at_is_async_line(const char *line)
 {
 	return strncmp(line,ESP_EVT_MQTT_DISCONNECTED,
 	               sizeof(ESP_EVT_MQTT_DISCONNECTED)-1U)==0 ||
-	       strcmp(line,"WIFI CONNECTED")==0 ||
-	       strcmp(line,"WIFI GOT IP")==0 ||
-	       strcmp(line,"WIFI DISCONNECT")==0;
+	       strcmp(line,ESP_EVT_WIFI_CONNECTED)==0 ||
+	       strcmp(line,ESP_EVT_WIFI_GOT_IP)==0 ||
+	       strcmp(line,ESP_EVT_WIFI_DISCONNECT)==0;
 }
 
 volatile uint32_t g_event_drop_cnt;
@@ -994,20 +998,23 @@ static void at_process_async_events(void)
 		if(strncmp(ev.line,ESP_EVT_MQTT_DISCONNECTED,
 		           sizeof(ESP_EVT_MQTT_DISCONNECTED)-1U)==0)
 		{
-			g_mqtt_disc_evt=1U;
+			g_mqtt_disconnect_pending=1U;
 		}
 
-		if(strncmp(ev.line,"WIFI CONNECTED",sizeof("WIFI CONNECTED")-1U)==0)
+		if(strncmp(ev.line,ESP_EVT_WIFI_CONNECTED,
+		           sizeof(ESP_EVT_WIFI_CONNECTED)-1U)==0)
 		{
 			esp_at_set_wifi_state(WIFI_STATE_CONNECTING);
 			g_wifi_evt_at=xTaskGetTickCount();
 		}
-		else if(strncmp(ev.line,"WIFI GOT IP",sizeof("WIFI GOT IP")-1U)==0)
+		else if(strncmp(ev.line,ESP_EVT_WIFI_GOT_IP,
+		                sizeof(ESP_EVT_WIFI_GOT_IP)-1U)==0)
 		{
 			esp_at_set_wifi_state(WIFI_STATE_CONNECTED);
 			g_wifi_evt_at=xTaskGetTickCount();
 		}
-		else if(strncmp(ev.line,"WIFI DISCONNECT",sizeof("WIFI DISCONNECT")-1U)==0)
+		else if(strncmp(ev.line,ESP_EVT_WIFI_DISCONNECT,
+		                sizeof(ESP_EVT_WIFI_DISCONNECT)-1U)==0)
 		{
 			esp_at_set_wifi_state(WIFI_STATE_DISCONNECT);
 			g_wifi_evt_at=xTaskGetTickCount();
@@ -1035,9 +1042,9 @@ static bool at_process_active_periodic(void)
 
 static void at_process_mqtt_disconnect(void)
 {
-	if(g_mqtt_disc_evt)
+	if(g_mqtt_disconnect_pending)
 	{
-		g_mqtt_disc_evt=0U;
+		g_mqtt_disconnect_pending=0U;
 		mqtt_recovery_request();
 	}
 }
