@@ -86,11 +86,16 @@ WiFi/MQTT 异步事件字符串统一由 `ESP_EVT_*` 宏定义；MQTT 断开通�
 `AT_flow_task()` 内部的 `mqtt_disconnect_pending` 锁存，等启动流程和活动命令
 释放 AT 串口后再触发恢复。
 
-AT 调试日志通过异步日志队列输出：
+AT/MQTT 调试日志通过异步日志队列输出，按归属分类：
 
-- `[AT RX]`：ESP 返回的完整行，长行分块，`+CWSTATE` 后的 SSID 不打印；
-- `[MQTT TX]`：上报消息 ID、温湿度值和命令长度，不打印完整主题/凭据；
-- `[MQTT RX]`：PC 下发的 OTA_LED 解析结果。
+- `[AT]`：STM32 主动发送的语义动作，例如 `check weather info`、
+  `reconnect wifi`、`publish sensor report`；
+- `[ESP ACK]`：ESP 对同步命令的响应，例如 `wifi state=...`、
+  `mqtt state=...`、`mqtt connected`、`ok`、`error`；
+- `[ESP RX]`：ESP 异步上报和 MQTT 下发解析结果，例如 `wifi got ip`、
+  `mqtt disconnected`、`ota_led=...`。
+
+不打印完整 AT 命令、WiFi SSID、MQTT 主题或凭据。
 
 USART2 发送也改为异步：
 

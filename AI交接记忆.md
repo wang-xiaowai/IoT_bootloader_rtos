@@ -1727,3 +1727,66 @@ MQTT 断开事件在 `at_process_async_events()` 中收到，但此时不能立�
 - 日志队列是否频繁丢包；
 - 长 HTTP 天气响应是否截断过度；
 - MQTT 上报摘要是否与实际云端数据一致。
+
+
+## 46. 2026-11-11 语义化 AT/MQTT 日志
+
+### 46.1 本轮调整
+
+- 删除 `at_log_rx_line()` 和原始 AT 行回显。
+- 日志按归属统一为三类：
+  - `[AT]`：STM32 主动发送的 AT 语义动作；
+  - `[ESP ACK]`：同步命令的 ESP 响应；
+  - `[ESP RX]`：ESP 异步上报/MQTT 下发。
+- AT 发送动作使用语义标签，不打印完整命令：
+  - `ping esp`；
+  - `wifi join ap`；
+  - `configure ntp`；
+  - `mqtt connect broker`；
+  - `mqtt subscribe property`；
+  - `check weather info`；
+  - `publish sensor report` 等。
+- ESP 响应日志包含关键结果：
+  - `wifi state=...`；
+  - `mqtt state=...`；
+  - `mqtt connected`；
+  - `ok` / `error`；
+  - `time updated` / `weather updated`。
+- 异步日志包含：
+  - `wifi connected` / `wifi got ip` / `wifi disconnected`；
+  - `mqtt disconnected`；
+  - `mqtt downlink received`；
+  - `ota_led=...`。
+- MQTT 上报摘要仍输出 ID、温湿度值和命令长度，不打印主题/凭据。
+- `g_mqtt_disconnect_pending` 已变为 `AT_flow_task()` 内部静态锁存；
+  `at_process_async_events()` 通过返回值报告断开事件。
+
+### 46.2 安全边界
+
+- 不打印完整 `AT+CWJAP`、MQTT token、产品/设备 ID 或完整 MQTT topic；
+- `+CWSTATE` 只保留 WiFi 状态号，不打印 SSID；
+- MQTT 下发只打印解析后的 `ota_led`，不打印原始 topic。
+
+### 46.3 构建验证
+
+- 使用 `UV4 -b` 构建 `Target_AC6`：0 Error、0 Warning。
+- 当前 Program Size：
+  `Code=35214 RO-data=16670 RW-data=1336 ZI-data=13096`。
+- 构建日志：`build_log_semantic_logs_final.txt`。
+- 相比上一提交增加约 560 bytes Code、396 bytes RO-data，RAM 不变。
+- 额外 RO-data 主要来自语义日志字符串。
+
+### 46.4 当前边界
+
+- 日志仍使用 6 条消息的有界异步队列；
+- 高频日志可能被丢弃，但不会阻塞 AT 任务；
+- 语义标签依赖命令表索引，后续增删命令时必须同步更新标签映射。
+
+### 46.5 下一个建议
+
+先抓取一次完整真机日志，检查：
+
+- WiFi 连接/重连的 `[AT]`、`[ESP ACK]`、`[ESP RX]` 是否能串成完整流程；
+- MQTT 查询/订阅/重建/上报/下发日志是否可读；
+- 日志队列是否出现明显丢包；
+- 语义标签是否覆盖所有新增命令。

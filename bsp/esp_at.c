@@ -76,13 +76,37 @@ static uint32_t at_take_event(uint32_t event_mask)
 	g_at_events &= ~event_mask;
 	return taken;
 }
+
+static void at_log_event(const char *owner,const char *detail)
+{
+	char buf[80];
+	if(detail==NULL)
+		detail="";
+	snprintf(buf,sizeof(buf),"[%s] %s\n",owner,detail);
+	usart_print(buf);
+}
+
+static void at_log_at(const char *detail)
+{
+	at_log_event("AT",detail);
+}
+
+static void at_log_esp_ack(const char *detail)
+{
+	at_log_event("ESP ACK",detail);
+}
+
+static void at_log_esp_rx(const char *detail)
+{
+	at_log_event("ESP RX",detail);
+}
 static char g_at_line[AT_LINE_MAX];
 static uint16_t g_at_line_len=0;
 static char g_mqtt_event_buf[MQTT_EVENT_BUF_SIZE];
 static uint8_t g_mqtt_event_ready=0U;
 
 static void clear_at_response_events(void);
-static void at_send_command(const char *command);
+static void at_send_command(const char *command,const char *log_tag);
 
 //项目表
 // matt_token 见 bsp/secrets.h（该文件不提交）
@@ -177,9 +201,10 @@ static bool esp_at_build_mqtt_report(void)
 	if(length>0 && (uint32_t)length<sizeof(g_mqtt_report_cmd))
 	{
 		static char logbuf[80];
-		snprintf(logbuf,sizeof(logbuf),"[MQTT TX] id=%lu temp=%d humi=%u bytes=%d\n",
+		snprintf(logbuf,sizeof(logbuf),"report id=%lu temp=%d humi=%u bytes=%d\r\n",
 		         (unsigned long)message_id,(int)sample.temperature,
 		         (unsigned int)sample.humidity,length);
+		at_log_at(logbuf);
 		usart_print(logbuf);
 		return true;
 	}
@@ -240,6 +265,9 @@ static bool esp_at_parse_wifi_state(void)
 	p+=sizeof("+CWSTATE:")-1;
 	if(*p>='0' && *p<='4')
 	{
+		char detail[32];
+		snprintf(detail,sizeof(detail),"wifi state=%c",*p);
+		at_log_esp_ack(detail);
 		if(xTaskGetTickCount()-g_wifi_evt_at>WIFI_PARSE_STATE_DELAY)//只有在esp回复的wifi状态两秒发送查询状态命令才可信
 		esp_at_set_wifi_state((wifi_state_t)(*p - '0'));												//防止在wifi查询命令发出后到置wifi状态这段空挡时间内
 		return true;																								//esp下发wifi状态，导致状态异常
@@ -251,7 +279,7 @@ static bool esp_at_parse_wifi_state(void)
 */
 static void esp_at_reconnect_wifi(void)
 {
-	at_send_command(g_flow[3].cmd);
+	at_send_command(g_flow[3].cmd,"reconnect wifi");
 }
 /*
  * 解析 AT+MQTTCONN? 返回的 LinkID 0 状态。
@@ -269,6 +297,15 @@ static bool esp_at_parse_mqtt_state(uint8_t* state)
 		return false;
 
 	*state=(uint8_t)(*p-'0');
+	{
+		char detail[32];
+		snprintf(detail,sizeof(detail),"mqtt state=%u",(unsigned int)*state);
+		at_log_esp_ack(detail);
+	}
+	if(*state == 6)
+	{
+		usart_print("MQTT connected\r\n");
+	}
 	return true;
 }
 /*
@@ -327,65 +364,6 @@ void esp_at_post_event(const char* line,uint16_t len)
 		g_event_drop_cnt++;
 }
 
-#define AT_LOG_CHUNK_SIZE 72U
-#define AT_LOG_MAX_CHUNKS 4U
-
-/*
- * ESP 回显日志走异步日志队列。单条日志上限 96 字节，长响应分块；
- * +CWSTATE 后的 SSID 不打印，只保留状态号。
- */
-static void at_log_rx_line(const char *line)
-{
-	char buf[96];
-	char safe[96];
-	const char *text=line;
-	size_t len;
-	size_t offset=0U;
-	uint8_t chunks=0U;
-
-	if(line==NULL)
-		return;
-
-	if(strncmp(line,"+CWSTATE:",sizeof("+CWSTATE:")-1U)==0)
-	{
-		const char *comma=strchr(line,',');
-		size_t safe_len=(comma!=NULL)?(size_t)(comma-line):strlen(line);
-		if(safe_len>=sizeof(safe))
-			safe_len=sizeof(safe)-1U;
-		memcpy(safe,line,safe_len);
-		safe[safe_len]='\0';
-		text=safe;
-	}
-
-	len=strlen(text);
-	if(len==0U)
-	{
-		usart_print("[AT RX] <empty>\n");
-		return;
-	}
-
-	while(offset<len && chunks<AT_LOG_MAX_CHUNKS)
-	{
-		size_t chunk=len-offset;
-		size_t pos;
-		const char *prefix=(offset==0U)?"[AT RX] ":"[AT RX+] ";
-
-		if(chunk>AT_LOG_CHUNK_SIZE)
-			chunk=AT_LOG_CHUNK_SIZE;
-		pos=strlen(prefix);
-		memcpy(&buf[pos],&text[offset],chunk);
-		pos+=chunk;
-		buf[pos++]='\n';
-		buf[pos]='\0';
-		usart_print(buf);
-		offset+=chunk;
-		chunks++;
-	}
-
-	if(offset<len)
-		usart_print("[AT RX] ...truncated\n");
-}
-
 static bool esp_at_rx_handle_line(void)
 {
 	bool event=false;
@@ -394,7 +372,6 @@ static bool esp_at_rx_handle_line(void)
 		return false;
 
 	g_at_line[g_at_line_len]='\0';
-	at_log_rx_line(g_at_line);
 
 	if(strcmp(g_at_line,"OK")==0)
 	{
@@ -410,6 +387,7 @@ static bool esp_at_rx_handle_line(void)
 	}
 	else if(strncmp(g_at_line,"+MQTTSUBRECV",12U)==0)
 	{
+		at_log_esp_rx("mqtt downlink received");
 		if(!g_mqtt_event_ready && g_at_line_len<sizeof(g_mqtt_event_buf))
 		{
 			memcpy(g_mqtt_event_buf,g_at_line,(size_t)g_at_line_len+1U);
@@ -449,7 +427,6 @@ bool esp_at_rx_process(void)
 
 		if(data=='>' && g_at_line_len==0U)
 		{
-			usart_print("[AT RX] >\n");
 			/* prompt 没有行尾换行。 */
 			g_at_events|=AT_EVT_PROMPT;
 			event=true;
@@ -520,7 +497,7 @@ static void esp_at_ack_mqtt_set(const char* id)
 	// 发送 AT 命令
 	static char cmd[256];
 	sprintf(cmd, "AT+MQTTPUB=0,\"%s\",\"%s\",0,0\r\n", ack_topic, ack_payload);
-	at_send_command(cmd);
+	at_send_command(cmd,"ack mqtt downlink");
 }
 /*
 esp回应消息判断
@@ -534,11 +511,13 @@ static bool esp_at_parse_at_ack(at_ack_t ack)
 	{
 		if(!(at_take_event(AT_EVT_PROMPT)))return false;
 		(void)at_take_event(AT_EVT_ACK);
+		at_log_esp_ack("prompt >");
 		g_at_response_len=0U;
 		return true;
 	}
 	if(ack==AT_ACK_OK_OR_ERR && (at_take_event(AT_EVT_ERROR)))
 	{
+		at_log_esp_ack("error");
 		g_at_response_len=0U;
 		return true;
 	}
@@ -580,6 +559,16 @@ static bool esp_at_parse_at_ack(at_ack_t ack)
 		default:
 			break;
 	}
+	if(ack==AT_ACK_TIME)
+		at_log_esp_ack(result?"time updated":"time parse failed");
+	else if(ack==AT_ACK_CLOUD)
+		at_log_esp_ack(result?"weather updated":"weather parse failed");
+	else if(ack==AT_ACK_WIFI_STATE && !result)
+		at_log_esp_ack("wifi state parse failed");
+	else if(ack==AT_ACK_OK || ack==AT_ACK_OK_OR_ERR)
+		at_log_esp_ack(result?"ok":"unexpected response");
+	else if(ack==AT_ACK_MQTT_CONNECT)
+		at_log_esp_ack(result?"mqtt connected":"mqtt connect failed");
 	g_at_response_len=0U;
 	return result;
 }
@@ -593,8 +582,40 @@ static int8_t   active_idx=-1;
  * 当前同一时刻只允许一笔同步 AT 命令在等待，因此所有命令共用 g_wait_start。
  * 发送前清旧响应，发送后记录本次命令起点。
  */
-static void at_send_command(const char *command)
+static const char *at_boot_step_tag(uint8_t step)
 {
+	switch(step)
+	{
+		case 0: return "ping esp";
+		case 1: return "wifi reset";
+		case 2: return "wifi station mode";
+		case 3: return "wifi join ap";
+		case 4: return "configure ntp";
+		case 5: return "mqtt cleanup";
+		case 6: return "mqtt user config";
+		case 7: return "mqtt token prompt";
+		case 8: return "mqtt send token";
+		case 9: return "mqtt connect broker";
+		case 10: return "mqtt subscribe property";
+		default: return "at boot command";
+	}
+}
+
+static const char *at_periodic_tag(uint32_t index)
+{
+	switch(index)
+	{
+		case PERIODIC_WIFI_STATE_INDEX: return "check wifi state";
+		case PERIODIC_MQTT_REPORT_INDEX: return "publish sensor report";
+		case 2U: return "check time";
+		case 3U: return "check weather info";
+		default: return "periodic command";
+	}
+}
+
+static void at_send_command(const char *command,const char *log_tag)
+{
+	at_log_at(log_tag);
 	clear_at_response_events();
 	(void)usart_send_string(g_esp_uart,command);
 	g_wait_start=xTaskGetTickCount();
@@ -695,7 +716,7 @@ static bool run_mqtt_recovery(void)
 			/* 有符号差值判断截止时间，xTaskGetTickCount()回绕后仍然有效。 */
 			if(system_state_get_wifi()!=WIFI_STATE_CONNECTED || (int32_t)(xTaskGetTickCount()-g_mqtt_retry_at)<0)
 				return false;
-			at_send_command("AT+MQTTCONN?\r\n");
+			at_send_command("AT+MQTTCONN?\r\n","query mqtt state");
 			g_mqtt_recovery_state=MQTT_REC_QUERY_ACK;
 			return true;
 
@@ -704,7 +725,7 @@ static bool run_mqtt_recovery(void)
 			{
 				if(!esp_at_parse_mqtt_state(&mqtt_state))
 				{
-					usart_print("[mqtt_r]parse state err\n");
+					at_log_esp_ack("mqtt state parse failed");
 					mqtt_recovery_handle_query_failure();
 					return true;
 				}
@@ -717,7 +738,7 @@ static bool run_mqtt_recovery(void)
 				else if(mqtt_state==4U || mqtt_state==5U)
 				{
 					/* MQTT链路已恢复，但没有确认订阅，只补发订阅命令。 */
-					at_send_command(g_flow[BOOT_STEP_MQTT_SUBSCRIBE].cmd);
+					at_send_command(g_flow[BOOT_STEP_MQTT_SUBSCRIBE].cmd,at_boot_step_tag(BOOT_STEP_MQTT_SUBSCRIBE));
 					g_mqtt_recovery_state=MQTT_REC_SUBSCRIBE_ACK;
 				}
 				else if(mqtt_state==3U && !g_mqtt_auto_reconnect_waited)
@@ -737,13 +758,13 @@ static bool run_mqtt_recovery(void)
 			}
 			if(at_take_event(AT_EVT_ERROR))
 			{
-				usart_print("[mqtt_r]ack err\n");
+				at_log_esp_ack("mqtt query error");
 				mqtt_recovery_handle_query_failure();
 				return true;
 			}
 			if(at_command_timed_out(2000U))
 			{
-				usart_print("[mqtt_r]ack timeout\n");
+				at_log_at("timeout mqtt query");
 				mqtt_recovery_handle_query_failure();
 				return true;
 			}
@@ -757,13 +778,13 @@ static bool run_mqtt_recovery(void)
 			}
 			if(at_take_event(AT_EVT_ERROR))
 			{
-				usart_print("[mqtt_r]sub ack err\n");
+				at_log_esp_ack("mqtt subscribe error");
 				mqtt_recovery_begin_rebuild();
 				return true;
 			}
 			if(at_command_timed_out(g_flow[BOOT_STEP_MQTT_SUBSCRIBE].timeout_ms))
 			{
-				usart_print("[mqtt_r]sub ack timeout\n");
+				at_log_at("timeout mqtt subscribe");
 				mqtt_recovery_begin_rebuild();
 				return true;
 			}
@@ -773,7 +794,7 @@ static bool run_mqtt_recovery(void)
 			if(system_state_get_wifi()!=WIFI_STATE_CONNECTED || (int32_t)(xTaskGetTickCount()-g_mqtt_retry_at)<0)
 				return false;
 			command=&g_flow[g_step];
-			at_send_command(command->cmd);
+			at_send_command(command->cmd,at_boot_step_tag(g_step));
 			g_mqtt_recovery_state=MQTT_REC_REBUILD_ACK;
 			return true;
 
@@ -793,13 +814,13 @@ static bool run_mqtt_recovery(void)
 			}
 			if(at_take_event(AT_EVT_ERROR))
 			{
-				usart_print("[mqtt_r]reb ack err\n");
+				at_log_esp_ack("mqtt rebuild error");
 				mqtt_recovery_schedule_rebuild_retry();
 				return true;
 			}
 			if(at_command_timed_out(command->timeout_ms))
 			{
-				usart_print("[mqtt_r]reb ack timeout\n");
+				at_log_at("timeout mqtt rebuild");
 				mqtt_recovery_schedule_rebuild_retry();
 				return true;
 			}
@@ -826,7 +847,7 @@ static void run_boot_flow(void)
 		switch(g_state)
 		{
 			case AT_SEND:
-				at_send_command(g_flow[g_step].cmd);
+				at_send_command(g_flow[g_step].cmd,at_boot_step_tag(g_step));
 				g_state=AT_WAIT_ACK;										//切换状态
 				static char buf[20];
 				snprintf(buf,sizeof(buf),"[boot]step:%d\n",g_step);
@@ -835,16 +856,15 @@ static void run_boot_flow(void)
 			case AT_WAIT_ACK:
 				if(esp_at_parse_at_ack(g_flow[g_step].ack))				//等响应
 				{
-					usart_print("[boot]at ack:esp ack ok\n");
 					g_state=AT_SEND;
 					g_step++;
 				}else if(at_command_timed_out(g_flow[g_step].timeout_ms))		//超时
 				{
-					usart_print("[boot]at ack:esp ack timeout\n");
+					at_log_at("timeout boot command");
 					g_state=AT_SEND;
 				}else if(at_take_event(AT_EVT_ERROR))			//ESP 返回 ERROR
 				{
-					usart_print("[boot]at ack:esp ack error\n");
+					at_log_esp_ack("boot command error");
 					//错误处理
 					g_state=AT_SEND;
 				}
@@ -863,7 +883,6 @@ static void run_active_periodic(void)
 	{
 		p->last_run=xTaskGetTickCount();			//重置周期时间
 		active_idx=-1;			//串口空闲
-		usart_print("ok\n");
 		if(finished_idx==(int8_t)PERIODIC_WIFI_STATE_INDEX)
 		{
 			if(system_state_get_wifi()!=WIFI_STATE_CONNECTED)
@@ -882,7 +901,7 @@ static void run_active_periodic(void)
 			active_idx=-1;			//串口空闲
 	}else if(at_command_timed_out(p->timeout_ms))
 	{
-		usart_print("timeout\n");
+		at_log_at("timeout periodic command");
 		if(finished_idx==(int8_t)PERIODIC_MQTT_REPORT_INDEX)
 			mqtt_recovery_request();
 		else
@@ -908,14 +927,14 @@ static bool run_pc_push_mqtt(void)
 		if(esp_at_parse_mqtt_set(id_str,&ota_led_state))	//下发命令解析成功，设备端可以响应了
 		{
 			static char logbuf[64];
-			snprintf(logbuf,sizeof(logbuf),"[MQTT RX] ota_led=%u\n",
+			snprintf(logbuf,sizeof(logbuf),"ota_led=%u",
 			         (unsigned int)ota_led_state);
-			usart_print(logbuf);
+			at_log_esp_rx(logbuf);
 			system_state_set_ota_led(ota_led_state);
 			g_mqtt_event_ready=0;
 			return true;
 		}
-		usart_print("[pc_mqtt]parse_mqtt_set:pc set err\n");
+		at_log_esp_rx("mqtt downlink parse failed");
 		g_mqtt_event_ready=0;
 	}
 	return false;
@@ -938,15 +957,18 @@ static bool at_process_wifi_reconnect(void)
 	{
 		if(at_take_event(AT_EVT_ACK))
 		{
+			at_log_esp_ack("wifi reconnect ok");
 			esp_at_set_wifi_state(WIFI_STATE_CONNECTED);
 			reconnect_waiting=0U;
 		}
 		else if(at_take_event(AT_EVT_ERROR))
 		{
+			at_log_esp_ack("wifi reconnect error");
 			reconnect_waiting=0U;
 		}
 		else if(at_command_timed_out(3000U))
 		{
+			at_log_at("timeout wifi reconnect");
 			reconnect_waiting=0U;
 		}
 		return true;
@@ -987,15 +1009,18 @@ static bool at_process_mqtt_reply_wait(void)
 
 	if(at_take_event(AT_EVT_ACK))
 	{
+		at_log_esp_ack("mqtt downlink ack ok");
 		g_mqtt_reply_waiting=0U;
 	}
 	else if(at_take_event(AT_EVT_ERROR))
 	{
+		at_log_esp_ack("mqtt downlink ack error");
 		g_mqtt_reply_waiting=0U;
 		mqtt_recovery_request();
 	}
 	else if(at_command_timed_out(1500U))
 	{
+		at_log_at("timeout mqtt downlink ack");
 		g_mqtt_reply_waiting=0U;
 		mqtt_recovery_request();
 	}
@@ -1068,24 +1093,28 @@ static bool at_process_async_events(void)
 		if(strncmp(ev.line,ESP_EVT_MQTT_DISCONNECTED,
 		           sizeof(ESP_EVT_MQTT_DISCONNECTED)-1U)==0)
 		{
+			at_log_esp_rx("mqtt disconnected");
 			mqtt_disconnected=true;
 		}
 
 		if(strncmp(ev.line,ESP_EVT_WIFI_CONNECTED,
 		           sizeof(ESP_EVT_WIFI_CONNECTED)-1U)==0)
 		{
+			at_log_esp_rx("wifi connected");
 			esp_at_set_wifi_state(WIFI_STATE_CONNECTING);
 			g_wifi_evt_at=xTaskGetTickCount();
 		}
 		else if(strncmp(ev.line,ESP_EVT_WIFI_GOT_IP,
 		                sizeof(ESP_EVT_WIFI_GOT_IP)-1U)==0)
 		{
+			at_log_esp_rx("wifi got ip");
 			esp_at_set_wifi_state(WIFI_STATE_CONNECTED);
 			g_wifi_evt_at=xTaskGetTickCount();
 		}
 		else if(strncmp(ev.line,ESP_EVT_WIFI_DISCONNECT,
 		                sizeof(ESP_EVT_WIFI_DISCONNECT)-1U)==0)
 		{
+			at_log_esp_rx("wifi disconnected");
 			esp_at_set_wifi_state(WIFI_STATE_DISCONNECT);
 			g_wifi_evt_at=xTaskGetTickCount();
 		}
@@ -1126,7 +1155,7 @@ static void at_schedule_periodic_command(void)
 			if(!system_state_get_mqtt_ready())continue;
 			if(!esp_at_build_mqtt_report())continue;
 		}
-		at_send_command(p->cmd);
+		at_send_command(p->cmd,at_periodic_tag(i));
 		active_idx=(int8_t)i;
 		static char buf[30];
 		snprintf(buf,sizeof(buf),"[periodic]active_idx:%d\n",active_idx);
