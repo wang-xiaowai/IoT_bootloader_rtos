@@ -114,6 +114,8 @@ USART2 发送也改为异步：
 - `app/log_service.c` 负责日志队列、丢弃计数和 logger_task；
 - `bsp/esp_at.c` 通过 `board_uart_esp()` 获取 AT 串口句柄，不再初始化 USART。
 
+- `bsp/esp_mqtt.c` 负责 MQTT 命令序列、启动配置和恢复状态；AT 收发仍通过 `at_tx_*`。
+
 系统状态统一由 `app/system_state.c` 管理：
 
 - AT 模块更新 WiFi 状态、MQTT ready 和 OTA_LED 状态；

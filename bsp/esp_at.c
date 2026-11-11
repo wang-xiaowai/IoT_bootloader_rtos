@@ -1,4 +1,5 @@
 #include "esp_at.h"
+#include "esp_mqtt.h"
 #include "Delay.h"
 #include "led.h"
 #include "usart.h"
@@ -32,15 +33,7 @@ typedef enum {
 }at_step_t;
 
 //espAT消息响应类型
-typedef enum{
-	AT_ACK_OK,
-	AT_ACK_TIME,						//时间查询
-	AT_ACK_CLOUD,						//天气信息查询
-	AT_ACK_WIFI_STATE,			//用于查询wifi连接状态
-	AT_ACK_PROMPT,					//等待长数据输入提示符 >
-	AT_ACK_MQTT_CONNECT,		//确认MQTT已经连接
-	AT_ACK_OK_OR_ERR,
-}at_ack_t;
+
 
 //启动流程，一次性命令,具体发一行命令所需参数：命令，超时时间，响应
 typedef struct{
@@ -52,14 +45,6 @@ typedef struct{
 static void esp_at_set_wifi_state(wifi_state_t state)
 {
 	if(system_state_set_wifi(state))
-	{
-		app_events_set(APP_EVT_TFT_DIRTY);
-	}
-}
-
-static void esp_at_set_mqtt_ready(bool ready)
-{
-	if(system_state_set_mqtt_ready(ready))
 	{
 		app_events_set(APP_EVT_TFT_DIRTY);
 	}
@@ -138,22 +123,12 @@ static void clear_at_response_events(void);
 //项目表
 // matt_token 见 bsp/secrets.h（该文件不提交）
 static const boot_command_t g_flow[]={
-	{"AT\r\n",    															 200, AT_ACK_OK},
-	{"AT+CWQAP\r\n",                             500, AT_ACK_OK},
-	{"AT+CWMODE=1\r\n",                         1000, AT_ACK_OK },
-  {"AT+CWJAP=\"" SECRET_WIFI_SSID "\",\"" SECRET_WIFI_PASS "\"\r\n",  8000, AT_ACK_OK },		//连接wifi
-	
-	{"AT+CIPSNTPCFG=1,8,\"ntp1.aliyun.com\",\"cn.ntp.org.cn\",\"pool.ntp.org\"\r\n", 3000, AT_ACK_OK },		//配置时区
-	{"AT+MQTTCLEAN=0\r\n",                        2000, AT_ACK_OK_OR_ERR},	//清理ESP未断电时残留的MQTT会话
-	{"AT+MQTTUSERCFG=0,1,\"" SECRET_ONENET_DEVICE "\",\"" SECRET_ONENET_PRODUCT "\",\"\",0,0,\"\"\r\n",
-																				  5000,  AT_ACK_OK},
-	{"AT+MQTTLONGPASSWORD=0,120\r\n",  					5000,  AT_ACK_PROMPT},
-	{SECRET_ONENET_TOKEN,
-																				8000,  AT_ACK_OK},
-	{"AT+MQTTCONN=0,\"mqtts.heclouds.com\",1883,1\r\n",  
-																			 20000,  AT_ACK_MQTT_CONNECT},
-	{"AT+MQTTSUB=0,\"$sys/" SECRET_ONENET_PRODUCT "/" SECRET_ONENET_DEVICE "/thing/property/set\",0\r\n", 5000, AT_ACK_OK},	//若已订阅过该 topic，则返回：ALREADY SUBSCRIBE
-	{NULL    ,      0,         AT_ACK_OK},	//结束标志，ack字段不会被使用
+	{"AT\r\n",200,AT_ACK_OK},
+	{"AT+CWQAP\r\n",500,AT_ACK_OK},
+	{"AT+CWMODE=1\r\n",1000,AT_ACK_OK},
+	{"AT+CWJAP=\"" SECRET_WIFI_SSID "\",\"" SECRET_WIFI_PASS "\"\r\n",8000,AT_ACK_OK},
+	{"AT+CIPSNTPCFG=1,8,\"ntp1.aliyun.com\",\"cn.ntp.org.cn\",\"pool.ntp.org\"\r\n",3000,AT_ACK_OK},
+	{NULL,0,AT_ACK_OK},
 };
 //周期命令类型：固定命令直接发送，MQTT上报命令需要先拼接最新传感器数据
 typedef enum{
@@ -165,28 +140,12 @@ typedef enum{
 #define PERIODIC_WIFI_STATE_INDEX   0U
 #define PERIODIC_MQTT_REPORT_INDEX  1U
 
-/* 启动表中 MQTT 配置段的下标，完整兜底恢复时直接复用原命令和超时时间。 */
-#define BOOT_STEP_MQTT_CLEAN        5U
-#define BOOT_STEP_MQTT_SUBSCRIBE   10U
-
-#define MQTT_AUTO_RECONNECT_GRACE_MS 10000U				//等待mqtt自动重连（10s）
-#define MQTT_QUERY_RETRY_MS           5000U
-#define MQTT_REBUILD_RETRY_MIN_MS     5000U
-#define MQTT_REBUILD_RETRY_MID_MS    10000U
-#define MQTT_REBUILD_RETRY_MAX_MS    30000U
-#define MQTT_QUERY_MAX_FAILURES          2U
-
 #define WIFI_AUTO_RECONNECT_GRACE_MS 20000U
-#define WIFI_PARSE_STATE_DELAY			 2000U
+#define WIFI_PARSE_STATE_DELAY       2000U
 
-typedef enum{
-	MQTT_REC_IDLE,             // MQTT可用，没有恢复任务
-	MQTT_REC_QUERY_DELAY,      // 等待查询或自动重连窗口，不占用AT调度器
-	MQTT_REC_QUERY_ACK,        // 等待AT+MQTTCONN?结果
-	MQTT_REC_SUBSCRIBE_ACK,    // 等待补订阅结果
-	MQTT_REC_REBUILD_DELAY,    // 等待发送下一条重建命令或退避时间
-	MQTT_REC_REBUILD_ACK,      // 等待重建命令结果
-}mqtt_recovery_state_t;
+
+/* 启动表中 MQTT 配置段的下标，完整兜底恢复时直接复用原命令和超时时间。 */
+
 //周期性查询命令
 typedef struct{
 	const char* cmd;			  //命令
@@ -528,7 +487,7 @@ static void esp_at_ack_mqtt_set(const char* id)
 /*
 esp回应消息判断
 */
-static bool esp_at_parse_at_ack(at_ack_t ack)
+bool at_tx_parse_ack(at_ack_t ack)
 {
 	bool result=false;
 
@@ -617,12 +576,6 @@ static const char *at_boot_step_tag(uint8_t step)
 		case 2: return "wifi station mode";
 		case 3: return "wifi join ap";
 		case 4: return "configure ntp";
-		case 5: return "mqtt cleanup";
-		case 6: return "mqtt user config";
-		case 7: return "mqtt token prompt";
-		case 8: return "mqtt send token";
-		case 9: return "mqtt connect broker";
-		case 10: return "mqtt subscribe property";
 		default: return "at boot command";
 	}
 }
@@ -662,267 +615,71 @@ bool at_tx_timed_out(uint32_t timeout_ms)
 	return at_command_timed_out(timeout_ms);
 }
 
-static mqtt_recovery_state_t g_mqtt_recovery_state=MQTT_REC_IDLE;
-static uint8_t g_mqtt_query_failures=0U;
-static uint8_t g_mqtt_auto_reconnect_waited=0U;
-static uint32_t g_mqtt_retry_at=0U;
-static uint32_t g_mqtt_rebuild_retry_ms=MQTT_REBUILD_RETRY_MIN_MS;
-
-static void mqtt_recovery_complete(void)
-{
-	esp_at_set_mqtt_ready(true);
-	g_mqtt_recovery_state=MQTT_REC_IDLE;
-	g_mqtt_query_failures=0U;
-	g_mqtt_auto_reconnect_waited=0U;
-	g_mqtt_rebuild_retry_ms=MQTT_REBUILD_RETRY_MIN_MS;
-}
-
-/* 只提出恢复请求，等当前命令释放串口后再查询，避免ACK归属错位。 */
-static void mqtt_recovery_request(void)
-{
-	esp_at_set_mqtt_ready(false);
-	if(g_mqtt_recovery_state!=MQTT_REC_IDLE)
-		return;
-
-	g_mqtt_query_failures=0U;
-	g_mqtt_auto_reconnect_waited=0U;
-	g_mqtt_retry_at=xTaskGetTickCount();
-	g_mqtt_recovery_state=MQTT_REC_QUERY_DELAY;
-}
-
-static void mqtt_recovery_begin_rebuild(void)
-{
-	/* boot_done后g_step已空闲，可复用它遍历启动表中的MQTT配置段。 */
-	g_step=BOOT_STEP_MQTT_CLEAN;
-	g_mqtt_retry_at=xTaskGetTickCount();
-	g_mqtt_recovery_state=MQTT_REC_REBUILD_DELAY;
-}
-
-static void mqtt_recovery_schedule_rebuild_retry(void)
-{
-	uint32_t delay_ms=g_mqtt_rebuild_retry_ms;
-
-	esp_at_set_mqtt_ready(false);
-	g_step=BOOT_STEP_MQTT_CLEAN;
-	g_mqtt_retry_at=xTaskGetTickCount()+delay_ms;
-	g_mqtt_recovery_state=MQTT_REC_REBUILD_DELAY;
-
-	if(g_mqtt_rebuild_retry_ms<MQTT_REBUILD_RETRY_MID_MS)
-		g_mqtt_rebuild_retry_ms=MQTT_REBUILD_RETRY_MID_MS;
-	else
-		g_mqtt_rebuild_retry_ms=MQTT_REBUILD_RETRY_MAX_MS;
-}
-
-static void mqtt_recovery_handle_query_failure(void)
-{
-	g_mqtt_query_failures++;
-	if(g_mqtt_query_failures<MQTT_QUERY_MAX_FAILURES)
-	{
-		/* 查询偶发失败先重试一次，不立刻打断ESP自己的自动重连。 */
-		g_mqtt_retry_at=xTaskGetTickCount()+MQTT_QUERY_RETRY_MS;
-		g_mqtt_recovery_state=MQTT_REC_QUERY_DELAY;
-	}
-	else
-	{
-		mqtt_recovery_begin_rebuild();
-	}
-}
-
-/*
- * 推进MQTT恢复状态机。
- * 返回true表示本轮正在发送或等待恢复命令，AT_flow_task必须立即返回；
- * 返回false表示仅在等待重试时间，普通Wi-Fi/时间/天气任务仍可调度。
- */
-static bool run_mqtt_recovery(void)
-{
-	uint8_t mqtt_state;
-	const boot_command_t* command;
-
-	switch(g_mqtt_recovery_state)
-	{
-		case MQTT_REC_IDLE:
-			return false;
-
-		case MQTT_REC_QUERY_DELAY:
-			/* 有符号差值判断截止时间，xTaskGetTickCount()回绕后仍然有效。 */
-			if(system_state_get_wifi()!=WIFI_STATE_CONNECTED || (int32_t)(xTaskGetTickCount()-g_mqtt_retry_at)<0)
-				return false;
-			at_tx_start("AT+MQTTCONN?\r\n","query mqtt state");
-			g_mqtt_recovery_state=MQTT_REC_QUERY_ACK;
-			return true;
-
-		case MQTT_REC_QUERY_ACK:
-			if(at_take_event(AT_EVT_ACK))
-			{
-				if(!esp_at_parse_mqtt_state(&mqtt_state))
-				{
-					at_log_esp_ack("mqtt state parse failed");
-					mqtt_recovery_handle_query_failure();
-					return true;
-				}
-				g_mqtt_query_failures=0U;
-				if(mqtt_state==6U)
-				{
-					/* ESP已自动重连且订阅仍在，不做多余的断线重建。 */
-					mqtt_recovery_complete();
-				}
-				else if(mqtt_state==4U || mqtt_state==5U)
-				{
-					/* MQTT链路已恢复，但没有确认订阅，只补发订阅命令。 */
-					at_tx_start(g_flow[BOOT_STEP_MQTT_SUBSCRIBE].cmd,at_boot_step_tag(BOOT_STEP_MQTT_SUBSCRIBE));
-					g_mqtt_recovery_state=MQTT_REC_SUBSCRIBE_ACK;
-				}
-				else if(mqtt_state==3U && !g_mqtt_auto_reconnect_waited)
-				{
-					/* 第一次看到断开态，给ESP后台自动重连10秒窗口。 */
-					g_mqtt_auto_reconnect_waited=1U;
-					g_mqtt_retry_at=xTaskGetTickCount()+MQTT_AUTO_RECONNECT_GRACE_MS;
-					g_mqtt_recovery_state=MQTT_REC_QUERY_DELAY;
-				}
-				else
-				{
-					/* 状态0~2，或等待后仍为3，说明仅靠自动重连没有恢复。 */
-					mqtt_recovery_begin_rebuild();
-				}
-				return true;
-			}
-			if(at_take_event(AT_EVT_ERROR))
-			{
-				at_log_esp_ack("mqtt query error");
-				mqtt_recovery_handle_query_failure();
-				return true;
-			}
-			if(at_command_timed_out(2000U))
-			{
-				at_log_at("timeout mqtt query");
-				mqtt_recovery_handle_query_failure();
-				return true;
-			}
-			return true;
-
-		case MQTT_REC_SUBSCRIBE_ACK:
-			if(esp_at_parse_at_ack(AT_ACK_OK))
-			{
-				mqtt_recovery_complete();
-				return true;
-			}
-			if(at_take_event(AT_EVT_ERROR))
-			{
-				at_log_esp_ack("mqtt subscribe error");
-				mqtt_recovery_begin_rebuild();
-				return true;
-			}
-			if(at_command_timed_out(g_flow[BOOT_STEP_MQTT_SUBSCRIBE].timeout_ms))
-			{
-				at_log_at("timeout mqtt subscribe");
-				mqtt_recovery_begin_rebuild();
-				return true;
-			}
-			return true;
-
-		case MQTT_REC_REBUILD_DELAY:
-			if(system_state_get_wifi()!=WIFI_STATE_CONNECTED || (int32_t)(xTaskGetTickCount()-g_mqtt_retry_at)<0)
-				return false;
-			command=&g_flow[g_step];
-			at_tx_start(command->cmd,at_boot_step_tag(g_step));
-			g_mqtt_recovery_state=MQTT_REC_REBUILD_ACK;
-			return true;
-
-		case MQTT_REC_REBUILD_ACK:
-			command=&g_flow[g_step];
-			if(esp_at_parse_at_ack(command->ack))
-			{
-				if(g_step==BOOT_STEP_MQTT_SUBSCRIBE)
-					mqtt_recovery_complete();
-				else
-				{
-					g_step++;
-					g_mqtt_retry_at=xTaskGetTickCount();
-					g_mqtt_recovery_state=MQTT_REC_REBUILD_DELAY;
-				}
-				return true;
-			}
-			if(at_take_event(AT_EVT_ERROR))
-			{
-				at_log_esp_ack("mqtt rebuild error");
-				mqtt_recovery_schedule_rebuild_retry();
-				return true;
-			}
-			if(at_command_timed_out(command->timeout_ms))
-			{
-				at_log_at("timeout mqtt rebuild");
-				mqtt_recovery_schedule_rebuild_retry();
-				return true;
-			}
-			return true;
-
-		default:
-			mqtt_recovery_schedule_rebuild_retry();
-			return true;
-	}
-}
-
-/*AT开机启动配置流程*/
 static void run_boot_flow(void)
 {
 	static at_step_t g_state=AT_SEND;
+	static uint8_t mqtt_boot_started=0U;
 	const boot_command_t *s=&g_flow[g_step];
-		if(s->cmd==NULL)		//结束标志
+
+	if(s->cmd==NULL)
+	{
+		if(!mqtt_boot_started)
 		{
-			boot_done=1;
-			/* 启动流程最后一步是订阅成功，因此此时MQTT可以正常上报。 */
-			mqtt_recovery_complete();
-			return;
+			esp_mqtt_boot_start();
+			mqtt_boot_started=1U;
 		}
-		switch(g_state)
-		{
-			case AT_SEND:
-				at_tx_start(g_flow[g_step].cmd,at_boot_step_tag(g_step));
-				g_state=AT_WAIT_ACK;										//切换状态
+		if(esp_mqtt_boot_poll())
+			boot_done=1U;
+		return;
+	}
+
+	switch(g_state)
+	{
+		case AT_SEND:
+			at_tx_start(g_flow[g_step].cmd,at_boot_step_tag(g_step));
+			g_state=AT_WAIT_ACK;
 			break;
-			case AT_WAIT_ACK:
-				if(esp_at_parse_at_ack(g_flow[g_step].ack))				//等响应
-				{
-					g_state=AT_SEND;
-					g_step++;
-				}else if(at_command_timed_out(g_flow[g_step].timeout_ms))		//超时
-				{
-					at_log_at("timeout boot command");
-					g_state=AT_SEND;
-				}else if(at_take_event(AT_EVT_ERROR))			//ESP 返回 ERROR
-				{
-					at_log_esp_ack("boot command error");
-					//错误处理
-					g_state=AT_SEND;
-				}
-			break;			//没超时没ok，啥都不做
-		}
+		case AT_WAIT_ACK:
+			if(at_tx_parse_ack(g_flow[g_step].ack))
+			{
+				g_state=AT_SEND;
+				g_step++;
+			}
+			else if(at_command_timed_out(g_flow[g_step].timeout_ms))
+			{
+				at_log_at("timeout boot command");
+				g_state=AT_SEND;
+			}
+			else if(at_take_event(AT_EVT_ERROR))
+			{
+				at_log_esp_ack("boot command error");
+				g_state=AT_SEND;
+			}
+			break;
+	}
 }
-/*
- * 周期性任务流程,串口空闲才能跑，异步执行，资源互斥
- */
 static void run_active_periodic(void)
 {
 	periodic_command_t *p=&g_periodic_check_flow[active_idx];
 	int8_t finished_idx=active_idx;
 
-	if(esp_at_parse_at_ack(p->ack))				//有响应
+	if(at_tx_parse_ack(p->ack))				//有响应
 	{
 		p->last_run=xTaskGetTickCount();			//重置周期时间
 		active_idx=-1;			//串口空闲
 		if(finished_idx==(int8_t)PERIODIC_WIFI_STATE_INDEX)
 		{
 			if(system_state_get_wifi()!=WIFI_STATE_CONNECTED)
-				mqtt_recovery_request();
+				esp_mqtt_request_recovery();
 			else if(!system_state_get_mqtt_ready())
-				mqtt_recovery_request();
+				esp_mqtt_request_recovery();
 		}
 	}
 	else if(at_take_event(AT_EVT_ERROR))			//有错误响应
 	{
 		/* MQTT失败时不重置上报周期，恢复成功后可以立即补报最新数据。 */
 		if(finished_idx==(int8_t)PERIODIC_MQTT_REPORT_INDEX)
-			mqtt_recovery_request();
+			esp_mqtt_request_recovery();
 		else
 			p->last_run=xTaskGetTickCount();
 			active_idx=-1;			//串口空闲
@@ -930,7 +687,7 @@ static void run_active_periodic(void)
 	{
 		at_log_at("timeout periodic command");
 		if(finished_idx==(int8_t)PERIODIC_MQTT_REPORT_INDEX)
-			mqtt_recovery_request();
+			esp_mqtt_request_recovery();
 		else
 			p->last_run=xTaskGetTickCount();
 		active_idx=-1;			//串口空闲
@@ -1043,13 +800,13 @@ static bool at_process_mqtt_reply_wait(void)
 	{
 		at_log_esp_ack("mqtt downlink ack error");
 		g_mqtt_reply_waiting=0U;
-		mqtt_recovery_request();
+		esp_mqtt_request_recovery();
 	}
 	else if(at_command_timed_out(1500U))
 	{
 		at_log_at("timeout mqtt downlink ack");
 		g_mqtt_reply_waiting=0U;
-		mqtt_recovery_request();
+		esp_mqtt_request_recovery();
 	}
 	return true;
 }
@@ -1074,7 +831,7 @@ static bool run_exception_condition(void)
 		return true;
 	if(at_process_mqtt_reply_wait())
 		return true;
-	if(run_mqtt_recovery())
+	if(esp_mqtt_poll())
 		return true;
 	if(at_process_mqtt_downlink())
 		return true;
@@ -1210,7 +967,7 @@ void AT_flow_task(void)
 	if(mqtt_disconnect_pending)
 	{
 		mqtt_disconnect_pending=0U;
-		mqtt_recovery_request();
+		esp_mqtt_request_recovery();
 	}
 
 	if(run_exception_condition())

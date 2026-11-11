@@ -2042,3 +2042,59 @@ esp_at.c
 
 进入 `esp_mqtt` 迁移第 2 步：新增 `bsp/esp_mqtt.c/h`，先迁移 MQTT 命令表、
 恢复状态和重试计数；AT 事务接口保持只读依赖。
+
+
+## 54. 2026-11-11 esp_mqtt 模块迁移
+
+### 54.1 本轮实现
+
+- 新增 `bsp/esp_mqtt.c/h`。
+- 迁移 MQTT 命令表：
+  - MQTT cleanup；
+  - MQTT user config；
+  - token prompt；
+  - token；
+  - broker connect；
+  - subscribe。
+- 迁移 MQTT 启动配置流程：
+  - `esp_at.c` 完成 WiFi/时间命令后调用 `esp_mqtt_boot_poll()`；
+  - MQTT 初始化完成后由 MQTT 模块设置 `mqtt_ready`。
+- 迁移 MQTT 恢复状态机：
+  - query/rebuild 状态；
+  - 重试计数；
+  - 自动重连宽限；
+  - 重建退避。
+- `esp_at.c` 通过 `esp_mqtt_request_recovery()` 和 `esp_mqtt_poll()` 与 MQTT 模块交互。
+- MQTT 模块不直接访问 `g_at_events`、`g_at_response`、`g_wait_start`。
+
+### 54.2 数据流
+
+```text
+esp_at.c
+  -> AT 事务和 WiFi/时间启动
+  -> esp_mqtt_boot_poll()
+  -> esp_mqtt_poll()
+
+esp_mqtt.c
+  -> at_tx_* 发送和领取 AT 结果
+  -> system_state_set_mqtt_ready()
+  -> APP_EVT_TFT_DIRTY
+```
+
+### 54.3 构建验证
+
+- 使用 `UV4 -b` 构建 `Target_AC6`：0 Error、0 Warning。
+- 当前 Program Size：
+  `Code=35638 RO-data=16650 RW-data=1340 ZI-data=13108`。
+- 构建日志：`build_log_esp_mqtt_module.txt`。
+
+### 54.4 当前边界
+
+- MQTT 上报构建、MQTT 下行解析和属性回执仍留在 `esp_at.c`；
+- WiFi 控制仍在 `esp_at.c`；
+- MQTT 启动和恢复两个状态机目前共享 `esp_mqtt.c` 内部命令表；
+- 尚未做真机回归，重点验证启动 MQTT 配置、断线恢复、查询/订阅/重建和日志顺序。
+
+### 54.5 下一个建议
+
+进入第 3 步：迁移 MQTT 上报构建、下行解析和属性回执，继续不把 AT 内部变量暴露给 MQTT 模块。

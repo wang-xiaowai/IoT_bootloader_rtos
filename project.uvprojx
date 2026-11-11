@@ -805,6 +805,16 @@
               <FilePath>.\bsp\esp_at.h</FilePath>
             </File>
             <File>
+              <FileName>esp_mqtt.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\bsp\esp_mqtt.c</FilePath>
+            </File>
+            <File>
+              <FileName>esp_mqtt.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>.\bsp\esp_mqtt.h</FilePath>
+            </File>
+            <File>
               <FileName>rt_time_stats.c</FileName>
               <FileType>1</FileType>
               <FilePath>.\bsp\rt_time_stats.c</FilePath>
@@ -1796,6 +1806,16 @@
               <FileName>esp_at.h</FileName>
               <FileType>5</FileType>
               <FilePath>.\bsp\esp_at.h</FilePath>
+            </File>
+            <File>
+              <FileName>esp_mqtt.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\bsp\esp_mqtt.c</FilePath>
+            </File>
+            <File>
+              <FileName>esp_mqtt.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>.\bsp\esp_mqtt.h</FilePath>
             </File>
             <File>
               <FileName>rt_time_stats.c</FileName>

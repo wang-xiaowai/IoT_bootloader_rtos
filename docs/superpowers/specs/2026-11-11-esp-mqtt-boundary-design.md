@@ -195,3 +195,22 @@ at_tx_response()
 
 这些接口位于 `bsp/esp_at.h`，实现仍在 `bsp/esp_at.c`。
 下一阶段才创建 `bsp/esp_mqtt.c/h` 并迁移 MQTT 命令和恢复状态。
+
+
+## 阶段 2 实施状态
+
+已完成：
+
+- 新增 `bsp/esp_mqtt.c/h`；
+- 迁移 MQTT 命令表；
+- 迁移 MQTT 启动配置阶段；
+- 迁移 MQTT 恢复状态机和重试计数；
+- `esp_at.c` 的启动流程在 WiFi/时间完成后调用 `esp_mqtt_boot_poll()`；
+- `esp_at.c` 的异常处理调用 `esp_mqtt_poll()`；
+- MQTT 模块只通过 `at_tx_*` 和 `system_state` 工作。
+
+尚未迁移：
+
+- MQTT 上报构建；
+- MQTT 下行解析；
+- MQTT 属性回执。

@@ -21,6 +21,18 @@ typedef enum{
 	AT_TX_EVENT_PROMPT,
 }at_tx_event_t;
 
+/* AT 同步响应期望类型；供 AT 内部和 MQTT 模块共用。 */
+typedef enum{
+	AT_ACK_OK,
+	AT_ACK_TIME,
+	AT_ACK_CLOUD,
+	AT_ACK_WIFI_STATE,
+	AT_ACK_PROMPT,
+	AT_ACK_MQTT_CONNECT,
+	AT_ACK_OK_OR_ERR,
+}at_ack_t;
+
+
 
 void esp_at_init(void);
 void esp_at_post_event(const char* line,uint16_t len);
@@ -32,6 +44,8 @@ void at_tx_start(const char *command,const char *log_tag);
 bool at_tx_take_event(at_tx_event_t event);
 bool at_tx_timed_out(uint32_t timeout_ms);
 const char *at_tx_response(void);
+bool at_tx_parse_ack(at_ack_t ack);
+
 
 
 #endif
