@@ -6,8 +6,12 @@
 #include "queue.h"
 #include <string.h>
 
-#define LOG_QUEUE_LENGTH 6U
-#define LOG_MESSAGE_MAX 96U
+/*
+ * 语义日志都很短；8 条 x 72 B 与原来的 6 条 x 96 B 内存占用接近，
+ * 但多出两个缓冲槽，降低启动阶段连续 AT 日志的丢包概率。
+ */
+#define LOG_QUEUE_LENGTH 8U
+#define LOG_MESSAGE_MAX 72U
 
 typedef struct
 {

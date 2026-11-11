@@ -213,7 +213,6 @@ static bool esp_at_build_mqtt_report(void)
 		         (unsigned long)message_id,(int)sample.temperature,
 		         (unsigned int)sample.humidity,length);
 		at_log_at(logbuf);
-		usart_print(logbuf);
 		return true;
 	}
 	return false;
@@ -751,7 +750,6 @@ static bool run_mqtt_recovery(void)
 				}
 				else if(mqtt_state==3U && !g_mqtt_auto_reconnect_waited)
 				{
-					usart_print("[MQTT_rec]mqtt disconnect\n");
 					/* 第一次看到断开态，给ESP后台自动重连10秒窗口。 */
 					g_mqtt_auto_reconnect_waited=1U;
 					g_mqtt_retry_at=xTaskGetTickCount()+MQTT_AUTO_RECONNECT_GRACE_MS;
@@ -857,9 +855,6 @@ static void run_boot_flow(void)
 			case AT_SEND:
 				at_send_command(g_flow[g_step].cmd,at_boot_step_tag(g_step));
 				g_state=AT_WAIT_ACK;										//切换状态
-				static char buf[20];
-				snprintf(buf,sizeof(buf),"[boot]step:%d\n",g_step);
-				usart_print(buf);
 			break;
 			case AT_WAIT_ACK:
 				if(esp_at_parse_at_ack(g_flow[g_step].ack))				//等响应
@@ -1165,9 +1160,6 @@ static void at_schedule_periodic_command(void)
 		}
 		at_send_command(p->cmd,at_periodic_tag(i));
 		active_idx=(int8_t)i;
-		static char buf[30];
-		snprintf(buf,sizeof(buf),"[periodic]active_idx:%d\n",active_idx);
-		usart_print(buf);
 		return;
 	}
 }
