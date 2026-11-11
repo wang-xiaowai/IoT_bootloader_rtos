@@ -214,3 +214,21 @@ at_tx_response()
 - MQTT 上报构建；
 - MQTT 下行解析；
 - MQTT 属性回执。
+
+## 阶段 3 实施状态
+
+已完成：
+
+- 迁移周期上报构建、消息 ID 和上报命令缓冲到 `bsp/esp_mqtt.c`；
+- 迁移 MQTT 下行缓冲、属性解析、OTA_LED 状态更新和属性回执；
+- `esp_at.c` 只负责识别完整的 `+MQTTSUBRECV` 行并交给 `esp_mqtt_on_downlink()`；
+- `esp_mqtt_poll()` 统一处理回执等待、恢复状态机和回执发送；
+- MQTT 模块仍不直接访问 `g_at_events`、`g_at_response`、`g_wait_start`；
+- 构建结果：0 Error、0 Warning，Program Size 为
+  `Code=35610 RO-data=16722 RW-data=1340 ZI-data=12844`。
+
+当前边界：
+
+- 只缓存一笔待回执下行；上一笔回执未完成时，新下行会记录 `mqtt downlink busy` 并丢弃；
+- 属性回执超时 1500 ms，失败后请求 MQTT 恢复；
+- 第三阶段代码尚未做真机回归。

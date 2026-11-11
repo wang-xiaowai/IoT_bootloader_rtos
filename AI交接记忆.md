@@ -2238,3 +2238,58 @@ PUSH {r4-r8,lr}      24 bytes
 - 当前未提交本地文件仍为：
   - `Start/core_cm3.h`；
   - `project.uvprojx`。
+
+## 57. 2026-11-12 真机验证通过并完成 esp_mqtt 上报/下行迁移
+
+### 57.1 真机验证收尾
+
+- 用户确认 §55.5 的 OTA_LED 真机复测通过；
+- LED 栈溢出修复不再处于“等待真机验证”状态；
+- 本次未回填具体日志内容或栈高水位数值，后续如需形成完整证据链应补记。
+
+### 57.2 本轮实现
+
+- `bsp/esp_mqtt.c` 接管 MQTT 上报构建：
+  - 上报消息 ID；
+  - 传感器快照读取和数值范围检查；
+  - OneNET 属性上报 AT 命令构建；
+  - 上报命令缓冲。
+- `bsp/esp_mqtt.c` 接管 MQTT 下行和属性回执：
+  - 下行行缓冲；
+  - 属性 `id` / `OTA_LED` 解析；
+  - `system_state_set_ota_led()` 更新；
+  - 属性回执命令构建、ACK 等待、错误和超时处理。
+- `bsp/esp_at.c` 只保留：
+  - AT 行组装；
+  - 识别 `+MQTTSUBRECV`；
+  - 调用 `esp_mqtt_on_downlink()` 把完整行交给 MQTT 模块。
+- `esp_mqtt_poll()` 现在按“回执等待 -> 恢复状态机 -> 回执发送”的顺序推进，
+  保持原任务调度边界。
+- MQTT 模块仍未直接访问 `g_at_events`、`g_at_response`、`g_wait_start`。
+
+### 57.3 当前边界
+
+- 只缓存一笔待回执下行；上一笔未完成时，新下行记录
+  `mqtt downlink busy` 并丢弃，避免覆盖原 `id`；
+- 属性回执超时仍为 1500 ms，失败后请求 MQTT 恢复；
+- 属性解析仍按当前 OneNET 报文中的 `"id":"..."` 和 `"OTA_LED":n` 格式；
+- 未引入动态内存，新增缓冲均为静态 `ZI`；
+- 第三阶段代码尚未做真机回归。
+
+### 57.4 构建验证
+
+- 使用 `UV4 -b` 构建 `Target_AC6`：0 Error、0 Warning；
+- 当前 Program Size：
+  `Code=35610 RO-data=16722 RW-data=1340 ZI-data=12844`；
+- 构建日志：`Objects/project.build_log.htm`。
+
+### 57.5 下一个建议
+
+真机回归第三阶段改造，重点确认：
+
+- 冷启动后 MQTT 启动配置和订阅正常；
+- 周期温湿度上报格式与 OneNET 接收正常；
+- PC 下发 `OTA_LED=1/0` 时 LED、日志和属性回执均正常；
+- 属性回执 ACK 未触发错误恢复；
+- WiFi 断线重连和 MQTT 查询/订阅/重建仍正常；
+- `[LOG] dropped`、看门狗和任务栈高水位稳定。

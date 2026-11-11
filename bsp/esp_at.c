@@ -10,7 +10,6 @@
 #include "app_events.h"
 #include "board.h"
 #include "log_service.h"
-#include "sensor_service.h"
 #include "system_state.h"
 #include "cloud_data_service.h"
 
@@ -21,7 +20,6 @@
 
 #define AT_RESPONSE_MAX 1024U
 #define AT_LINE_MAX 1024U
-#define MQTT_EVENT_BUF_SIZE 256U
 #define AT_EVT_ACK       ((uint32_t)0x00000001UL)
 #define AT_EVT_ERROR     ((uint32_t)0x00000002UL)
 #define AT_EVT_PROMPT    ((uint32_t)0x00000004UL)
@@ -115,8 +113,6 @@ static void at_log_esp_rx(const char *detail)
 }
 static char g_at_line[AT_LINE_MAX];
 static uint16_t g_at_line_len=0;
-static char g_mqtt_event_buf[MQTT_EVENT_BUF_SIZE];
-static uint8_t g_mqtt_event_ready=0U;
 
 static void clear_at_response_events(void);
 
@@ -157,50 +153,13 @@ typedef struct{
 	periodic_type_t type;		//固定命令或动态MQTT上报
 }periodic_command_t;
 
-#define MQTT_REPORT_COMMAND_SIZE 256U
-
-static char g_mqtt_report_cmd[MQTT_REPORT_COMMAND_SIZE];
 static uint32_t g_wifi_evt_at=0U;      /* 最近一条 WiFi 异步事件到达的时刻 */
-
-/* 将最新温湿度拼成OneNET OneJSON属性上报命令。 */
-static bool esp_at_build_mqtt_report(void)
-{
-	static uint32_t g_mqtt_message_id=1U;
-	sensor_sample_t sample;
-	int length;
-	uint32_t message_id;
-
-	if(sensor_get_latest(&sample)!=pdPASS || sample.valid==pdFALSE)
-		return false;
-	if(sample.temperature<-40.0f || sample.temperature>80.0f ||
-	   sample.humidity<0.0f || sample.humidity>100.0f)
-		return false;
-
-	message_id=g_mqtt_message_id++;
-	if(g_mqtt_message_id==0U)g_mqtt_message_id=1U;
-	length=snprintf(g_mqtt_report_cmd,sizeof(g_mqtt_report_cmd),
-		"AT+MQTTPUB=0,\"$sys/" SECRET_ONENET_PRODUCT "/" SECRET_ONENET_DEVICE "/thing/property/post\","
-		"\"{\\\"id\\\":\\\"%lu\\\"\\,\\\"version\\\":\\\"1.0\\\"\\,"
-		"\\\"params\\\":{\\\"temperature\\\":{\\\"value\\\":%d.0}\\,"
-		"\\\"humidi\\\":{\\\"value\\\":%u.0}}}\",0,0\r\n",
-		(unsigned long)message_id,(int)sample.temperature,(unsigned int)sample.humidity);
-	if(length>0 && (uint32_t)length<sizeof(g_mqtt_report_cmd))
-	{
-		static char logbuf[80];
-		snprintf(logbuf,sizeof(logbuf),"report id=%lu temp=%d humi=%u bytes=%d\r\n",
-		         (unsigned long)message_id,(int)sample.temperature,
-		         (unsigned int)sample.humidity,length);
-		at_log_at(logbuf);
-		return true;
-	}
-	return false;
-}
 
 //查询状态
 static periodic_command_t g_periodic_check_flow[]={
 	{"AT+CWSTATE?\r\n",    					2000,   8000, AT_ACK_WIFI_STATE,  0,  0, PERIODIC_FIXED},	//查询wifi状态
-	{g_mqtt_report_cmd,                         5000, 			30000,
-															 AT_ACK_OK, 0, 1, PERIODIC_MQTT_REPORT},					//上报室内温湿度
+	{NULL,                         5000, 			30000,
+															 AT_ACK_OK, 0, 1, PERIODIC_MQTT_REPORT},					//运行时由 MQTT 模块构建上报命令
 	{"AT+CIPSNTPTIME?\r\n", 				5000,  20000,       AT_ACK_TIME,  0,  1, PERIODIC_FIXED},	//获取时间（年月日周）
 	{"AT+HTTPCLIENT=2,1,\"https://api.seniverse.com/v3/weather/now.json?key=" SECRET_WEATHER_KEY "&location=guangzhou&language=en&unit=c\",,,2\r\n",
 														     15000, 300000,      AT_ACK_CLOUD,  0,  1, PERIODIC_FIXED},	//获取天气数据
@@ -372,13 +331,8 @@ static bool esp_at_rx_handle_line(void)
 	}
 	else if(strncmp(g_at_line,"+MQTTSUBRECV",12U)==0)
 	{
-		at_log_esp_rx("mqtt downlink received");
-		if(!g_mqtt_event_ready && g_at_line_len<sizeof(g_mqtt_event_buf))
-		{
-			memcpy(g_mqtt_event_buf,g_at_line,(size_t)g_at_line_len+1U);
-			g_mqtt_event_ready=1U;
-			event=true;
-		}
+		esp_mqtt_on_downlink(g_at_line,g_at_line_len);
+		event=true;
 	}
 	else if(esp_at_is_async_line(g_at_line))
 	{
@@ -432,58 +386,6 @@ bool esp_at_rx_process(void)
 	return event;
 }
 
-static bool esp_at_parse_mqtt_set(char* id, uint16_t* state)
-{
-    // 1. 先找到 "+MQTTSUBRECV"
-    const char* p = strstr((const char*)g_mqtt_event_buf, "+MQTTSUBRECV");
-    if (p == NULL) return false;
-    
-    // 2. 找到第一个 '{'，即 JSON 体的开始
-    p = strchr(p, '{');
-    if (p == NULL) return false;
-    
-    // 3. 提取 id（从 "id":"20" 中提取 20）
-    const char* id_start = strstr(p, "\"id\":\"");
-    if (id_start == NULL) return false;
-    id_start += 6;  // 跳过 "\"id\":\""
-    
-    const char* id_end = strchr(id_start, '\"');
-    if (id_end == NULL) return false;
-    
-    // 提取 id 字符串并转数字
-    int id_len = id_end - id_start;
-    if (id_len >= 15) return false;
-    strncpy(id, id_start, id_len);
-		id[id_len]='\0';
-    
-    // 4. 提取 OTA_LED 状态
-    const char* state_start = strstr(p, "\"OTA_LED\":");
-    if (state_start == NULL) return false;
-    state_start += 10;  // 跳过 "\"OTA_LED\":"
-    
-    // 读取数字（直到遇到逗号或右大括号）
-    *state = atoi(state_start);
-    
-    return true;
-}
-/*
-设备端响应pc端下发mqtt命令
-设备端ack:$sys/" SECRET_ONENET_PRODUCT "/" SECRET_ONENET_DEVICE "/thing/property/set_reply
-AT+MQTTPUB=0,"$sys/" SECRET_ONENET_PRODUCT "/" SECRET_ONENET_DEVICE "/thing/property/set_reply","{\"id\":\"17\",\"code\":200,\"msg\":\"success\"}",0,0
-*/
-static void esp_at_ack_mqtt_set(const char* id)
-{
-	static char ack_topic[128];
-	static char ack_payload[64];
-
-	sprintf(ack_topic, "$sys/" SECRET_ONENET_PRODUCT "/" SECRET_ONENET_DEVICE "/thing/property/set_reply");
-	sprintf(ack_payload, "{\\\"id\\\":\\\"%s\\\"\\,\\\"code\\\":200\\,\\\"msg\\\":\\\"success\\\"}", id);
-
-	// 发送 AT 命令
-	static char cmd[256];
-	sprintf(cmd, "AT+MQTTPUB=0,\"%s\",\"%s\",0,0\r\n", ack_topic, ack_payload);
-	at_tx_start(cmd,"ack mqtt downlink");
-}
 /*
 esp回应消息判断
 */
@@ -695,40 +597,6 @@ static void run_active_periodic(void)
 }
 
 /*
- * 设备端响应，mqtt下发任务，消费g_mqtt_event_buf内容
- */
-static char id_str[16]={0};
-static bool parse_mqtt_set_state_flag=0;		//1解析成功
-
-static bool run_pc_push_mqtt(void)
-{
-	uint16_t ota_led_state=system_state_get_ota_led();
-
-	/* MQTT订阅,没有任务占用串口，处理pc下发命令 */
-	if(g_mqtt_event_ready)
-	{
-		
-		if(esp_at_parse_mqtt_set(id_str,&ota_led_state))	//下发命令解析成功，设备端可以响应了
-		{
-			static char logbuf[64];
-			snprintf(logbuf,sizeof(logbuf),"ota_led=%u",
-			         (unsigned int)ota_led_state);
-			at_log_esp_rx(logbuf);
-			system_state_set_ota_led(ota_led_state);
-			g_mqtt_event_ready=0;
-			return true;
-		}
-		at_log_esp_rx("mqtt downlink parse failed");
-		g_mqtt_event_ready=0;
-	}
-	return false;
-}
-/*
- * 处理例外的任务，wifi断线，mqtt断线，mqtt下发
- */
-static uint8_t g_mqtt_reply_waiting=0U;
-
-/*
  * WiFi 主动重连和断线宽限。返回 true 表示本周期仍由 WiFi 处理占用。
  */
 static bool at_process_wifi_reconnect(void)
@@ -783,57 +651,11 @@ static bool at_process_wifi_reconnect(void)
 	return false;
 }
 
-/*
- * MQTT 属性回执等待。只在有回执事务时占用本周期。
- */
-static bool at_process_mqtt_reply_wait(void)
-{
-	if(!g_mqtt_reply_waiting)
-		return false;
-
-	if(at_take_event(AT_EVT_ACK))
-	{
-		at_log_esp_ack("mqtt downlink ack ok");
-		g_mqtt_reply_waiting=0U;
-	}
-	else if(at_take_event(AT_EVT_ERROR))
-	{
-		at_log_esp_ack("mqtt downlink ack error");
-		g_mqtt_reply_waiting=0U;
-		esp_mqtt_request_recovery();
-	}
-	else if(at_command_timed_out(1500U))
-	{
-		at_log_at("timeout mqtt downlink ack");
-		g_mqtt_reply_waiting=0U;
-		esp_mqtt_request_recovery();
-	}
-	return true;
-}
-
-/*
- * 等待 MQTT 属性回执阶段的发送动作。
- */
-static bool at_process_mqtt_downlink(void)
-{
-	if(!parse_mqtt_set_state_flag)
-		return false;
-
-	parse_mqtt_set_state_flag=0;
-	esp_at_ack_mqtt_set(id_str);
-	g_mqtt_reply_waiting=1U;
-	return true;
-}
-
 static bool run_exception_condition(void)
 {
 	if(at_process_wifi_reconnect())
 		return true;
-	if(at_process_mqtt_reply_wait())
-		return true;
 	if(esp_mqtt_poll())
-		return true;
-	if(at_process_mqtt_downlink())
 		return true;
 	return false;
 }
@@ -906,16 +728,6 @@ static bool at_process_async_events(void)
 	return mqtt_disconnected;
 }
 
-/*
- * 只捕获 PC 下发结果，真正发送属性回执仍由异常处理阶段的
- * at_process_mqtt_downlink() 完成，保持原调用顺序。
- */
-static void at_capture_pc_downlink(void)
-{
-	if(!parse_mqtt_set_state_flag && run_pc_push_mqtt())
-		parse_mqtt_set_state_flag=true;
-}
-
 static bool at_process_active_periodic(void)
 {
 	if(active_idx<0)
@@ -932,14 +744,16 @@ static void at_schedule_periodic_command(void)
 	for(uint32_t i=0;i<PERIOIDC_COUNT;i++)
 	{
 		periodic_command_t *p=&g_periodic_check_flow[i];
+		const char *command=p->cmd;
 		if(p->need_wifi && system_state_get_wifi()!=WIFI_STATE_CONNECTED)continue;
 		if((xTaskGetTickCount()-p->last_run)<p->interval_ms)continue;
 		if(p->type==PERIODIC_MQTT_REPORT)
 		{
 			if(!system_state_get_mqtt_ready())continue;
-			if(!esp_at_build_mqtt_report())continue;
+			command=esp_mqtt_build_report();
+			if(command==NULL)continue;
 		}
-		at_tx_start(p->cmd,at_periodic_tag(i));
+		at_tx_start(command,at_periodic_tag(i));
 		active_idx=(int8_t)i;
 		return;
 	}
@@ -958,8 +772,6 @@ void AT_flow_task(void)
 		run_boot_flow();
 		return;
 	}
-
-	at_capture_pc_downlink();
 
 	if(at_process_active_periodic())
 		return;

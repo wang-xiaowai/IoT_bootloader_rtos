@@ -71,7 +71,7 @@ USART2 RX ISR
 
 USART2 ISR 不再解析 `OK`、`ERROR`、`>` 或 MQTT 文本；`rxbuf`、`rx_len`、
 `rx_line_start` 和 `rx_mqtt_flag` 已从硬件层删除。AT 组件内部使用约 1024 B 的响应缓冲
-和 1024 B 的行缓冲；MQTT 下行单缓冲仍保留，但归属 `esp_at.c`。
+和 1024 B 的行缓冲；MQTT 下行单缓冲、上报缓冲和属性回执状态归属 `esp_mqtt.c`。
 
 AT 同步命令通过 `at_tx_start()` 启动事务，外部模块只使用
 `at_tx_take_event()`、`at_tx_timed_out()` 和 `at_tx_response()`，
@@ -115,7 +115,7 @@ USART2 发送也改为异步：
 - `app/log_service.c` 负责日志队列、丢弃计数和 logger_task；
 - `bsp/esp_at.c` 通过 `board_uart_esp()` 获取 AT 串口句柄，不再初始化 USART。
 
-- `bsp/esp_mqtt.c` 负责 MQTT 命令序列、启动配置和恢复状态；AT 收发仍通过 `at_tx_*`。
+- `bsp/esp_mqtt.c` 负责 MQTT 命令序列、启动配置、恢复状态、周期上报构建、下行解析和属性回执；AT 收发仍通过 `at_tx_*`。
 
 系统状态统一由 `app/system_state.c` 管理：
 
