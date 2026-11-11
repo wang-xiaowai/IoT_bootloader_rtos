@@ -16,6 +16,7 @@ RTE/
 *.iex
 *.build_log.htm
 keil_build.log
+build_log*.txt
 
 # ===== Keil 用户级/本机级文件（含用户名、本机路径，不共享）=====
 project.uvguix.*
