@@ -1663,3 +1663,67 @@ MQTT 断开事件在 `at_process_async_events()` 中收到，但此时不能立�
 
 下一步可以让 `at_process_async_events()` 返回本轮是否出现 MQTT 断开事件，
 但仍然只在 `AT_flow_task()` 的安全点触发恢复，不再新增全局状态。
+
+
+## 45. 2026-11-11 MQTT 断开锁存下沉与 AT 关键日志
+
+### 45.1 MQTT 断开锁存
+
+- 删除文件级 `g_mqtt_disconnect_pending`。
+- `at_process_async_events()` 改为返回本轮是否收到 MQTT 断开事件。
+- `AT_flow_task()` 内部使用 `static uint8_t mqtt_disconnect_pending` 保存延迟事件。
+- 仍然只在启动流程和活动 AT 命令结束后调用 `mqtt_recovery_request()`。
+- 锁存生命周期和消费者现在都归属于同一个函数，避免文件级隐藏状态。
+
+### 45.2 AT 接收日志
+
+新增 `at_log_rx_line()`，所有 ESP 返回行通过异步日志队列输出：
+
+```text
+[AT RX] ...
+[AT RX+] ...     /* 长行后续分块 */
+```
+
+- 单次日志队列消息上限仍为 96 B；
+- 长行最多打印 4 个 72 B 分块，超过时输出 truncated；
+- `+CWSTATE:` 后的 SSID 被脱敏，只保留 WiFi 状态号；
+- prompt `>` 也会记录。
+
+### 45.3 MQTT 上报/下发日志
+
+- MQTT 上报构建成功后输出安全摘要：
+
+```text
+[MQTT TX] id=... temp=... humi=... bytes=...
+```
+
+- 不打印完整 MQTT 主题、产品/设备 ID 或凭据。
+- PC 下发解析成功后输出：
+
+```text
+[MQTT RX] ota_led=...
+```
+
+### 45.4 构建验证
+
+- 使用 `UV4 -b` 构建 `Target_AC6`：0 Error、0 Warning。
+- 当前 Program Size：
+  `Code=34654 RO-data=16274 RW-data=1336 ZI-data=13096`。
+- 构建日志：`build_log_at_logging.txt`。
+- 相比上一提交增加约 400 bytes Code，ZI 增加约 152 bytes。
+
+### 45.5 当前边界
+
+- 日志仍然走 6 条消息的有界队列，长响应突发时可能丢弃；
+- 日志不含完整 AT 命令，避免泄露 WiFi/MQTT 凭据；
+- MQTT 断开锁存仍会合并多次断开通知；
+- 日志内容需要在真机上确认不会明显影响 AT 响应时序。
+
+### 45.6 下一个建议
+
+下一步优先生成一次真机 AT/MQTT 日志样本，确认：
+
+- `[AT RX]` 是否足够完整；
+- 日志队列是否频繁丢包；
+- 长 HTTP 天气响应是否截断过度；
+- MQTT 上报摘要是否与实际云端数据一致。

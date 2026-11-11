@@ -150,8 +150,6 @@ typedef struct{
 #define MQTT_REPORT_COMMAND_SIZE 256U
 
 static char g_mqtt_report_cmd[MQTT_REPORT_COMMAND_SIZE];
-/* MQTT 断开事件先锁存，等启动流程和活动命令让出 AT 串口后再触发恢复。 */
-static uint8_t g_mqtt_disconnect_pending=0U;
 static uint32_t g_wifi_evt_at=0U;      /* 最近一条 WiFi 异步事件到达的时刻 */
 
 /* 将最新温湿度拼成OneNET OneJSON属性上报命令。 */
@@ -176,7 +174,16 @@ static bool esp_at_build_mqtt_report(void)
 		"\\\"params\\\":{\\\"temperature\\\":{\\\"value\\\":%d.0}\\,"
 		"\\\"humidi\\\":{\\\"value\\\":%u.0}}}\",0,0\r\n",
 		(unsigned long)message_id,(int)sample.temperature,(unsigned int)sample.humidity);
-	return length>0 && (uint32_t)length<sizeof(g_mqtt_report_cmd);
+	if(length>0 && (uint32_t)length<sizeof(g_mqtt_report_cmd))
+	{
+		static char logbuf[80];
+		snprintf(logbuf,sizeof(logbuf),"[MQTT TX] id=%lu temp=%d humi=%u bytes=%d\n",
+		         (unsigned long)message_id,(int)sample.temperature,
+		         (unsigned int)sample.humidity,length);
+		usart_print(logbuf);
+		return true;
+	}
+	return false;
 }
 
 //查询状态
@@ -320,6 +327,65 @@ void esp_at_post_event(const char* line,uint16_t len)
 		g_event_drop_cnt++;
 }
 
+#define AT_LOG_CHUNK_SIZE 72U
+#define AT_LOG_MAX_CHUNKS 4U
+
+/*
+ * ESP 回显日志走异步日志队列。单条日志上限 96 字节，长响应分块；
+ * +CWSTATE 后的 SSID 不打印，只保留状态号。
+ */
+static void at_log_rx_line(const char *line)
+{
+	char buf[96];
+	char safe[96];
+	const char *text=line;
+	size_t len;
+	size_t offset=0U;
+	uint8_t chunks=0U;
+
+	if(line==NULL)
+		return;
+
+	if(strncmp(line,"+CWSTATE:",sizeof("+CWSTATE:")-1U)==0)
+	{
+		const char *comma=strchr(line,',');
+		size_t safe_len=(comma!=NULL)?(size_t)(comma-line):strlen(line);
+		if(safe_len>=sizeof(safe))
+			safe_len=sizeof(safe)-1U;
+		memcpy(safe,line,safe_len);
+		safe[safe_len]='\0';
+		text=safe;
+	}
+
+	len=strlen(text);
+	if(len==0U)
+	{
+		usart_print("[AT RX] <empty>\n");
+		return;
+	}
+
+	while(offset<len && chunks<AT_LOG_MAX_CHUNKS)
+	{
+		size_t chunk=len-offset;
+		size_t pos;
+		const char *prefix=(offset==0U)?"[AT RX] ":"[AT RX+] ";
+
+		if(chunk>AT_LOG_CHUNK_SIZE)
+			chunk=AT_LOG_CHUNK_SIZE;
+		pos=strlen(prefix);
+		memcpy(&buf[pos],&text[offset],chunk);
+		pos+=chunk;
+		buf[pos++]='\n';
+		buf[pos]='\0';
+		usart_print(buf);
+		offset+=chunk;
+		chunks++;
+	}
+
+	if(offset<len)
+		usart_print("[AT RX] ...truncated\n");
+}
+
 static bool esp_at_rx_handle_line(void)
 {
 	bool event=false;
@@ -328,6 +394,7 @@ static bool esp_at_rx_handle_line(void)
 		return false;
 
 	g_at_line[g_at_line_len]='\0';
+	at_log_rx_line(g_at_line);
 
 	if(strcmp(g_at_line,"OK")==0)
 	{
@@ -382,6 +449,7 @@ bool esp_at_rx_process(void)
 
 		if(data=='>' && g_at_line_len==0U)
 		{
+			usart_print("[AT RX] >\n");
 			/* prompt 没有行尾换行。 */
 			g_at_events|=AT_EVT_PROMPT;
 			event=true;
@@ -839,6 +907,10 @@ static bool run_pc_push_mqtt(void)
 		
 		if(esp_at_parse_mqtt_set(id_str,&ota_led_state))	//下发命令解析成功，设备端可以响应了
 		{
+			static char logbuf[64];
+			snprintf(logbuf,sizeof(logbuf),"[MQTT RX] ota_led=%u\n",
+			         (unsigned int)ota_led_state);
+			usart_print(logbuf);
 			system_state_set_ota_led(ota_led_state);
 			g_mqtt_event_ready=0;
 			return true;
@@ -986,19 +1058,17 @@ static void at_report_event_drop(void)
 /*
  * 消费 ESP 异步事件：WiFi 状态变化和 MQTT 断开通知。
  */
-static void at_process_async_events(void)
+static bool at_process_async_events(void)
 {
 	esp_event_t ev;
+	bool mqtt_disconnected=false;
 
 	while(xQueueReceive(g_event_queue,&ev,0)==pdPASS)
 	{
-		usart_print("[ev]");
-		usart_print(ev.line);
-
 		if(strncmp(ev.line,ESP_EVT_MQTT_DISCONNECTED,
 		           sizeof(ESP_EVT_MQTT_DISCONNECTED)-1U)==0)
 		{
-			g_mqtt_disconnect_pending=1U;
+			mqtt_disconnected=true;
 		}
 
 		if(strncmp(ev.line,ESP_EVT_WIFI_CONNECTED,
@@ -1020,6 +1090,7 @@ static void at_process_async_events(void)
 			g_wifi_evt_at=xTaskGetTickCount();
 		}
 	}
+	return mqtt_disconnected;
 }
 
 /*
@@ -1038,15 +1109,6 @@ static bool at_process_active_periodic(void)
 		return false;
 	run_active_periodic();
 	return true;
-}
-
-static void at_process_mqtt_disconnect(void)
-{
-	if(g_mqtt_disconnect_pending)
-	{
-		g_mqtt_disconnect_pending=0U;
-		mqtt_recovery_request();
-	}
 }
 
 /*
@@ -1075,8 +1137,11 @@ static void at_schedule_periodic_command(void)
 
 void AT_flow_task(void)
 {
+	static uint8_t mqtt_disconnect_pending=0U;
 	at_report_event_drop();
-	at_process_async_events();
+	if(at_process_async_events())
+		mqtt_disconnect_pending=1U;
+
 
 	if(!boot_done)
 	{
@@ -1089,7 +1154,11 @@ void AT_flow_task(void)
 	if(at_process_active_periodic())
 		return;
 
-	at_process_mqtt_disconnect();
+	if(mqtt_disconnect_pending)
+	{
+		mqtt_disconnect_pending=0U;
+		mqtt_recovery_request();
+	}
 
 	if(run_exception_condition())
 		return;
