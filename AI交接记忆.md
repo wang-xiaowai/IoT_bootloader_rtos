@@ -1790,3 +1790,55 @@ MQTT 断开事件在 `at_process_async_events()` 中收到，但此时不能立�
 - MQTT 查询/订阅/重建/上报/下发日志是否可读；
 - 日志队列是否出现明显丢包；
 - 语义标签是否覆盖所有新增命令。
+
+
+## 47. 2026-11-11 ST7789 MQTT 状态指示
+
+### 47.1 本轮实现
+
+- ST7789 顶栏新增 MQTT 状态文字：
+  - `MQTT ON`：绿色；
+  - `MQTT OFF`：红色。
+- 显示位置：
+  - `MQTT_STATUS_X=72`；
+  - `MQTT_STATUS_Y=16`；
+  - 位于 WiFi 图标右侧、顶部天气左侧。
+- `st7789_task` 读取 `system_state_get_mqtt_ready()`：
+  - 仅状态变化时重绘，避免每秒重复写同一区域。
+- `esp_at.c` 新增 `esp_at_set_mqtt_ready()`：
+  - 调用 `system_state_set_mqtt_ready()`；
+  - 状态变化时设置 `APP_EVT_TFT_DIRTY`，使显示立即刷新。
+- 未新增文件或图片资源，复用 `font_8x16`。
+
+### 47.2 数据流
+
+```text
+esp_at.c
+  -> esp_at_set_mqtt_ready()
+  -> system_state_set_mqtt_ready()
+  -> 状态变化时 APP_EVT_TFT_DIRTY
+
+st7789_task
+  -> system_state_get_mqtt_ready()
+  -> 只在变化时绘制 MQTT ON/OFF
+```
+
+### 47.3 构建验证
+
+- 使用 `UV4 -b` 构建 `Target_AC6`：0 Error、0 Warning。
+- 当前 Program Size：
+  `Code=35338 RO-data=16674 RW-data=1340 ZI-data=13100`。
+- 构建日志：`build_log_mqtt_indicator.txt`。
+- 相比上一提交增加约 124 bytes Code、4 bytes RO/RW/ZI。
+
+### 47.4 当前边界
+
+- MQTT 状态只表示 `system_state` 中的 ready 标志，不代表此时正在上报；
+- 状态文字依赖顶栏布局，后续改版需要同步坐标；
+- 未做真机视觉确认，重点检查文字是否与 WiFi 图标/顶部天气重叠。
+
+### 47.5 下一个建议
+
+真机确认 `MQTT ON/OFF` 的显示位置和颜色后，下一步可考虑：
+- 给 WiFi 和 MQTT 状态增加统一的状态区；
+- 或在 MQTT OFF 时增加短暂的重连提示动画。

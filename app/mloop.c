@@ -26,6 +26,12 @@
 #define DASH_TEXT_PRIMARY WHITE
 #define DASH_TEXT_ACCENT  0x3DFFU
 
+/* MQTT 状态放在 WiFi 图标右侧、顶部天气左侧的空闲区域。 */
+#define MQTT_STATUS_X          72U
+#define MQTT_STATUS_Y          16U
+#define MQTT_STATUS_ON_COLOR   0x07E0U
+#define MQTT_STATUS_OFF_COLOR  RED
+
 typedef struct{
 	const cn_char_t *chars;
 	uint8_t length;
@@ -449,6 +455,7 @@ static void st7789_task(void)
 	cloud_data_get_time(&now);
 	static uint8_t layout_ready=0U;
 	static uint8_t last_wifi_connected=0xFFU;
+	static uint8_t last_mqtt_ready=0xFFU;
 	static uint8_t last_time_valid=0xFFU;
 	static uint8_t last_sensor_valid = 0xFFU;
 	static uint16_t last_hour=0xFFFFU,last_minute=0xFFFFU;
@@ -458,6 +465,7 @@ static void st7789_task(void)
 	static uint32_t last_weather_update=0xFFFFFFFFU;
 	static char last_clock_text[6]={0};  		/* 保存上次实际画到彩屏的“HH:MM” */
 	uint8_t wifi_connected=(system_state_get_wifi()==WIFI_STATE_CONNECTED) ? 1U:0U;
+	uint8_t mqtt_ready=system_state_get_mqtt_ready() ? 1U:0U;
 	uint8_t month=dashboard_month_number(now.month);
 	uint8_t time_valid=(now.year!=0U && month!=0U) ? 1U:0U;
 	char text[16];
@@ -596,6 +604,18 @@ static void st7789_task(void)
 		dashboard_show_top_weather(&weather);
 		dashboard_draw_weather_icon(cloud.cloud_code);
 		last_weather_update=cloud.update_id;
+	}
+
+	/* MQTT 状态只在本帧变化时重绘，避免每秒重复写同一块区域。 */
+	if(mqtt_ready!=last_mqtt_ready)
+	{
+		st7789_set_color(MQTT_STATUS_X,MQTT_STATUS_Y,
+		                 MQTT_STATUS_X+63U,MQTT_STATUS_Y+15U,DASH_TOP_BG);
+		st7789_show_string(MQTT_STATUS_X,MQTT_STATUS_Y,
+		                   mqtt_ready ? "MQTT ON":"MQTT OFF",
+		                   mqtt_ready ? MQTT_STATUS_ON_COLOR:MQTT_STATUS_OFF_COLOR,
+		                   DASH_TOP_BG,&font_8x16);
+		last_mqtt_ready=mqtt_ready;
 	}
 
 	/* 透明图标切换前使用上方区域背景色清除，避免白色方块和残影。 */
