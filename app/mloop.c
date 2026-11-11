@@ -209,9 +209,9 @@ static void dashboard_show_outdoor_temperature(uint8_t valid,int16_t temperature
 
 	st7789_set_color(168U,214U,231U,245U,DASH_WEATHER_BG);
 	if(valid)
-		sprintf(value,"%d",(int)temperature);
+		snprintf(value,sizeof(value),"%d",(int)temperature);
 	else
-		sprintf(value,"--");
+		snprintf(value,sizeof(value),"--");
 	digits=(uint8_t)strlen(value);
 	total_width=(uint16_t)digits*16U+16U;
 	x=168U+(64U-total_width)/2U;
@@ -506,13 +506,13 @@ static void st7789_task(void)
 
 		if(time_valid)
 		{
-			sprintf(clock_text,"%02u:%02u",
+			snprintf(clock_text,sizeof(clock_text),"%02u:%02u",
 							(unsigned int)now.hour,
 							(unsigned int)now.minute);
 		}
 		else
 		{
-			sprintf(clock_text,"--:--");
+			snprintf(clock_text,sizeof(clock_text),"--:--");
 		}
 
 		/*
@@ -547,7 +547,7 @@ static void st7789_task(void)
 		st7789_set_color(174U,145U,221U,160U,DASH_TOP_BG);
 		if(time_valid)
 		{
-			sprintf(text,"%04u/%02u/%02u",(unsigned int)now.year,
+			snprintf(text,sizeof(text),"%04u/%02u/%02u",(unsigned int)now.year,
 						(unsigned int)month,(unsigned int)now.day);
 			st7789_show_string(18U,145U,text,DASH_TEXT_ACCENT,DASH_TOP_BG,&font_8x16);
 			if(week_text!=NULL)
@@ -571,14 +571,14 @@ static void st7789_task(void)
 		{
 			if(temp_value>999U)temp_value=999U;
 			if(humi_value>100U)humi_value=100U;
-			sprintf(text,"%u",(unsigned int)temp_value);
+			snprintf(text,sizeof(text),"%u",(unsigned int)temp_value);
 			digits=(uint8_t)strlen(text);
 			x=6U+(111U-((uint16_t)digits*16U+24U))/2U;
 			st7789_show_string(x,222U,text,WHITE,DASH_INDOOR_BG,&font_16x32);
 			dashboard_draw_degree(x+(uint16_t)digits*16U,224U,WHITE,DASH_INDOOR_BG);
 			st7789_show_char(x+(uint16_t)digits*16U+8U,222U,'C',WHITE,DASH_INDOOR_BG,&font_16x32);
 
-			sprintf(text,"%u",(unsigned int)humi_value);
+			snprintf(text,sizeof(text),"%u",(unsigned int)humi_value);
 			digits=(uint8_t)strlen(text);
 			x=6U+(111U-((uint16_t)digits*16U+16U))/2U;
 			st7789_show_string(x,270U,text,WHITE,DASH_INDOOR_BG,&font_16x32);

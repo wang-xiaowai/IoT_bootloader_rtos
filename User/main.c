@@ -151,7 +151,7 @@ static void moniter_task(void *param)
 			uint32_t free=xPortGetFreeHeapSize();
 			uint32_t low=xPortGetMinimumEverFreeHeapSize();
 			static char buf[20];
-			sprintf(buf,"3f_heap:%u,l:%u\n",free,low);
+			snprintf(buf, sizeof(buf), "3f_heap:%u,l:%u\n",free,low);
 			usart_print(buf);
 			print=1;
 		}
@@ -242,7 +242,7 @@ void dump_stack_watermark(void)
 	{
 		uint32_t water = uxTaskGetStackHighWaterMark(g_task_handles[i]);
 		static char buf[32];
-		sprintf(buf, "%s:%u\n", pcTaskGetName(g_task_handles[i]), (unsigned)water);
+		snprintf(buf, sizeof(buf), "%s:%u\n", pcTaskGetName(g_task_handles[i]), (unsigned)water);
 		usart_print_wait(buf,LOG_DIAGNOSTIC_TIMEOUT_MS);
 	}
 }

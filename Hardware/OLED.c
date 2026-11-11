@@ -35,7 +35,7 @@ static void i2c_capture_first_error(uint32_t event)
 			  dbg_first_event = event;
     }
 		static char buf[40];
-		sprintf(buf,"%u,%u,%u,%u,%u\n",dbg_first_cr1,dbg_first_sr1,dbg_first_sr2,dbg_first_gpio,dbg_first_event);
+		snprintf(buf,sizeof(buf),"%u,%u,%u,%u,%u\n",dbg_first_cr1,dbg_first_sr1,dbg_first_sr2,dbg_first_gpio,dbg_first_event);
 		usart_print(buf);
 }
 

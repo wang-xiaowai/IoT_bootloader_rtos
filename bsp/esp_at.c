@@ -681,7 +681,7 @@ static void at_report_event_drop(void)
 	{
 		static char buf[20];
 		last_drop_cnt=g_event_drop_cnt;
-		sprintf(buf,"d_cnt:%u\n",last_drop_cnt);
+		snprintf(buf,sizeof(buf),"d_cnt:%u\n",last_drop_cnt);
 		usart_print(buf);
 	}
 }

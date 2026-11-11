@@ -160,7 +160,7 @@ void dump_cpu_usage(void)
 	 */
 	for(i = 0U; i < n; i++)
 	{
-		sprintf(s_buf,"%-12s %10lu %3lu%%\n",
+		snprintf(s_buf,sizeof(s_buf),"%-12s %10lu %3lu%%\n",
 		        s_status[i].pcTaskName,
 		        (unsigned long)s_status[i].ulRunTimeCounter,
 		        (unsigned long)(s_status[i].ulRunTimeCounter / total));

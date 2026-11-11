@@ -2355,3 +2355,31 @@ PUSH {r4-r8,lr}      24 bytes
 - 当前 Program Size：
   `Code=35744 RO-data=16716 RW-data=1340 ZI-data=12844`；
 - 构建日志：`Objects/project.build_log.htm`。
+
+## 59. 2026-11-12 统一有界字符串格式化
+
+### 59.1 本轮实现
+
+- 将以下文件中的 `sprintf()` 替换为 `snprintf(..., sizeof(buffer), ...)`：
+  - `Hardware/OLED.c`
+  - `User/main.c`
+  - `app/mloop.c`
+  - `bsp/esp_at.c`
+  - `bsp/rt_time_stats.c`
+- 保持原有格式字符串和输出内容不变，只增加目标缓冲区长度限制。
+
+### 59.2 为什么这样做
+
+- 工程使用 `snprintf()` 的主要目的是防止格式输出超过目标缓冲区；
+- 不能把 `snprintf()` 当成性能优化：由于多了长度参数和截断检查，
+  它通常不会比 `sprintf()` 更快，个别实现甚至更慢；
+- 这里接受额外开销，是为了换取明确的内存安全边界。
+
+### 59.3 验证与边界
+
+- 使用 `UV4 -b` 构建 `Target_AC6`：0 Error、0 Warning；
+- 当前 Program Size：
+  `Code=35744 RO-data=16716 RW-data=1340 ZI-data=12844`；
+- 构建日志：`Objects/project.build_log.htm`；
+- `Start/core_cm3.h` 和 `project.uvprojx` 仍作为独立工具链/工程配置修改保留，
+  未混入本轮字符串格式化提交。
