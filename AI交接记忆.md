@@ -2383,3 +2383,51 @@ PUSH {r4-r8,lr}      24 bytes
 - 构建日志：`Objects/project.build_log.htm`；
 - `Start/core_cm3.h` 和 `project.uvprojx` 仍作为独立工具链/工程配置修改保留，
   未混入本轮字符串格式化提交。
+
+## 60. 2026-11-12 抽出 esp_wifi 模块
+
+### 60.1 本轮实现
+
+- 新增 `bsp/esp_wifi.c/h`；
+- 迁移 `AT+CWSTATE?` 响应解析、WiFi 状态更新和状态变化事件到
+  `esp_wifi_parse_state()`；
+- 迁移 WiFi 异步事件处理到 `esp_wifi_on_async_event()`：
+  - `WIFI CONNECTED`；
+  - `WIFI GOT IP`；
+  - `WIFI DISCONNECT`；
+- 迁移 WiFi 主动重连状态机到 `esp_wifi_poll()`：
+  - 断线宽限 20 s；
+  - 主动发送 `AT+CWJAP`；
+  - 3 s ACK/ERROR/超时处理；
+- `esp_at.c` 现在只负责：
+  - AT 行组装和异步行分类；
+  - AT 事务接口；
+  - 启动流程；
+  - 周期命令调度；
+  - WiFi 重连优先于 MQTT 恢复的异常处理顺序。
+
+### 60.2 边界
+
+- `esp_wifi.c` 不直接访问 `g_at_events`、`g_at_response`、`g_wait_start`；
+- WiFi 启动命令仍留在 `esp_at.c` 的启动表中；
+- 主动重连命令由 `esp_wifi.c` 持有，与启动表中的参数保持一致；
+- 模块没有引入动态内存，统计状态仍是静态变量；
+- 代码尚未做真机回归。
+
+### 60.3 构建验证
+
+- 使用 `UV4 -b` 构建 `Target_AC6`：0 Error、0 Warning；
+- 当前 Program Size：
+  `Code=35932 RO-data=16740 RW-data=1340 ZI-data=12844`；
+- 构建日志：`Objects/project.build_log.htm`。
+
+### 60.4 下一个建议
+
+真机回归时重点确认：
+
+- 冷启动后 WiFi 正常连接并显示 IP 状态；
+- 断开路由器后 ESP 自动重连，20 s 宽限后 STM32 主动重连；
+- 重连成功、失败和超时日志顺序不变；
+- WiFi 恢复后 MQTT 查询/订阅/重建正常；
+- 按诊断键时 `[LOG] dropped` 不再增加；
+- 各任务栈高水位和堆余量稳定。

@@ -805,6 +805,16 @@
               <FilePath>.\bsp\esp_at.h</FilePath>
             </File>
             <File>
+              <FileName>esp_wifi.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\bsp\esp_wifi.c</FilePath>
+            </File>
+            <File>
+              <FileName>esp_wifi.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>.\bsp\esp_wifi.h</FilePath>
+            </File>
+            <File>
               <FileName>esp_mqtt.c</FileName>
               <FileType>1</FileType>
               <FilePath>.\bsp\esp_mqtt.c</FilePath>
@@ -1806,6 +1816,16 @@
               <FileName>esp_at.h</FileName>
               <FileType>5</FileType>
               <FilePath>.\bsp\esp_at.h</FilePath>
+            </File>
+            <File>
+              <FileName>esp_wifi.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\bsp\esp_wifi.c</FilePath>
+            </File>
+            <File>
+              <FileName>esp_wifi.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>.\bsp\esp_wifi.h</FilePath>
             </File>
             <File>
               <FileName>esp_mqtt.c</FileName>

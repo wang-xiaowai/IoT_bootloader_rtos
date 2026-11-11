@@ -127,3 +127,23 @@ MQTT 恢复不能直接搬出去，因为它同时依赖：
 - `cloud_data_service` 保持“解析 + 快照 + ingest”一体；
 - 下一轮优先做 `esp_at.c` 内部职责整理；
 - 在 AT 传输接口稳定前，不拆 MQTT 恢复状态机。
+
+## WiFi 阶段实施状态
+
+已完成：
+
+- 新增 `bsp/esp_wifi.c/h`；
+- 迁移 `AT+CWSTATE?` 状态解析到 `esp_wifi_parse_state()`；
+- 迁移 WiFi 异步事件处理到 `esp_wifi_on_async_event()`；
+- 迁移 WiFi 主动重连状态机到 `esp_wifi_poll()`；
+- `esp_at.c` 只负责识别 WiFi 异步行并交给 `esp_wifi`，异常处理顺序仍为
+  WiFi 重连优先于 MQTT 恢复；
+- `esp_wifi` 不直接访问 `g_at_events`、`g_at_response`、`g_wait_start`；
+- 构建结果：0 Error、0 Warning，Program Size 为
+  `Code=35932 RO-data=16740 RW-data=1340 ZI-data=12844`。
+
+当前边界：
+
+- WiFi 启动命令仍在 `esp_at.c` 的启动表内；
+- WiFi 主动重连命令由 `esp_wifi.c` 持有，参数与启动表保持一致；
+- 代码尚未做真机回归。

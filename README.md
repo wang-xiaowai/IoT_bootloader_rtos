@@ -78,7 +78,8 @@ AT 同步命令通过 `at_tx_start()` 启动事务，外部模块只使用
 不直接访问 AT 事件位、响应缓冲或等待起点。内部仍保持一次只允许一笔
 同步 AT 事务；WiFi 重连和 MQTT 属性回执复用同一时间基准。
 等待超时通过 `at_time_elapsed()` / `at_command_timed_out()` 统一判断；
-WiFi 重连、MQTT 回执等待和 PC 下发回执已拆成 `esp_at.c` 内部独立处理函数。
+WiFi 重连由 `esp_wifi_poll()` 推进，MQTT 回执和下行由 `esp_mqtt_poll()` 推进，
+`esp_at.c` 只保留串行事务编排。
 `AT_flow_task()` 也已拆成异步事件、PC 下发捕获、活动周期、MQTT 断开、
 异常处理和周期调度几个内部阶段，任务入口只保留原顺序编排。
 WiFi/MQTT 异步事件字符串统一由 `ESP_EVT_*` 宏定义；MQTT 断开通知由
@@ -115,13 +116,13 @@ USART2 发送也改为异步：
 - `bsp/board.c` 定义 USART1/USART2 的引脚、IRQ 和实例，并负责两个串口初始化；
 - `Hardware/usart.c` 只实现通用 USART 驱动；
 - `app/log_service.c` 负责日志队列、丢弃计数和 logger_task；
-- `bsp/esp_at.c` 通过 `board_uart_esp()` 获取 AT 串口句柄，不再初始化 USART。
-
+- `bsp/esp_at.c` 负责 AT 行组装、AT 事务、启动编排和周期调度；通过 `board_uart_esp()` 获取串口句柄。
+- `bsp/esp_wifi.c` 负责 WiFi 状态解析、异步事件和主动重连；AT 收发仍通过 `at_tx_*`。
 - `bsp/esp_mqtt.c` 负责 MQTT 命令序列、启动配置、恢复状态、周期上报构建、下行解析和属性回执；AT 收发仍通过 `at_tx_*`。
 
 系统状态统一由 `app/system_state.c` 管理：
 
-- AT 模块更新 WiFi 状态、MQTT ready 和 OTA_LED 状态；
+- `esp_wifi.c` 更新 WiFi 状态，`esp_mqtt.c` 更新 MQTT ready 和 OTA_LED 状态；
 - LED 和 ST7789 通过 `system_state_get_wifi()` / `system_state_get_ota_led()` 读取；
 - MQTT ready 通过 `system_state_get_mqtt_ready()` 对外提供；
 - ST7789 顶栏显示 `MQTT ON` / `MQTT OFF`，状态变化时立即刷新；

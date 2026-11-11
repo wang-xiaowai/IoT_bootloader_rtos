@@ -1,5 +1,6 @@
 #include "esp_at.h"
 #include "esp_mqtt.h"
+#include "esp_wifi.h"
 #include "Delay.h"
 #include "led.h"
 #include "usart.h"
@@ -14,9 +15,6 @@
 #include "cloud_data_service.h"
 
 #define ESP_EVT_MQTT_DISCONNECTED  "+MQTTDISCONNECTED"
-#define ESP_EVT_WIFI_CONNECTED     "WIFI CONNECTED"
-#define ESP_EVT_WIFI_GOT_IP        "WIFI GOT IP"
-#define ESP_EVT_WIFI_DISCONNECT    "WIFI DISCONNECT"
 
 #define AT_RESPONSE_MAX 1024U
 #define AT_LINE_MAX 1024U
@@ -39,14 +37,6 @@ typedef struct{
 	uint32_t timeout_ms;
 	at_ack_t ack;
 }boot_command_t;
-
-static void esp_at_set_wifi_state(wifi_state_t state)
-{
-	if(system_state_set_wifi(state))
-	{
-		app_events_set(APP_EVT_TFT_DIRTY);
-	}
-}
 
 static QueueHandle_t g_event_queue=NULL;
 static usart_t *g_esp_uart=NULL;
@@ -136,8 +126,6 @@ typedef enum{
 #define PERIODIC_WIFI_STATE_INDEX   0U
 #define PERIODIC_MQTT_REPORT_INDEX  1U
 
-#define WIFI_AUTO_RECONNECT_GRACE_MS 20000U
-#define WIFI_PARSE_STATE_DELAY       2000U
 
 
 /* 启动表中 MQTT 配置段的下标，完整兜底恢复时直接复用原命令和超时时间。 */
@@ -153,7 +141,6 @@ typedef struct{
 	periodic_type_t type;		//固定命令或动态MQTT上报
 }periodic_command_t;
 
-static uint32_t g_wifi_evt_at=0U;      /* 最近一条 WiFi 异步事件到达的时刻 */
 
 //查询状态
 static periodic_command_t g_periodic_check_flow[]={
@@ -190,40 +177,6 @@ void esp_at_init(void)
 	{
 		g_periodic_check_flow[i].last_run=xTaskGetTickCount()-g_periodic_check_flow[i].interval_ms;
 	}
-}
-/*
-解析wifi状态，有些消息跟信息，必须联网才能显示跟获取
-*/
-static bool esp_at_parse_wifi_state(void)
-{
-	/*
-	+CWSTATE:<state>,<"ssid">
-
-	OK
-	*/
-	const char* p=strstr((const char*)g_at_response,"+CWSTATE:");
-	if(p==NULL)
-	{
-		return false;
-	}
-	p+=sizeof("+CWSTATE:")-1;
-	if(*p>='0' && *p<='4')
-	{
-		char detail[32];
-		snprintf(detail,sizeof(detail),"wifi state=%c",*p);
-		at_log_esp_ack(detail);
-		if(xTaskGetTickCount()-g_wifi_evt_at>WIFI_PARSE_STATE_DELAY)//只有在esp回复的wifi状态两秒发送查询状态命令才可信
-		esp_at_set_wifi_state((wifi_state_t)(*p - '0'));												//防止在wifi查询命令发出后到置wifi状态这段空挡时间内
-		return true;																								//esp下发wifi状态，导致状态异常
-	}
-	return false;
-}
-/*
-周期性任务阶段，断网重连
-*/
-static void esp_at_reconnect_wifi(void)
-{
-	at_tx_start(g_flow[3].cmd,"reconnect wifi");
 }
 /*
  * 解析 AT+MQTTCONN? 返回的 LinkID 0 状态。
@@ -285,9 +238,7 @@ static bool esp_at_is_async_line(const char *line)
 {
 	return strncmp(line,ESP_EVT_MQTT_DISCONNECTED,
 	               sizeof(ESP_EVT_MQTT_DISCONNECTED)-1U)==0 ||
-	       strcmp(line,ESP_EVT_WIFI_CONNECTED)==0 ||
-	       strcmp(line,ESP_EVT_WIFI_GOT_IP)==0 ||
-	       strcmp(line,ESP_EVT_WIFI_DISCONNECT)==0;
+	       esp_wifi_is_async_line(line);
 }
 
 volatile uint32_t g_event_drop_cnt;
@@ -437,7 +388,7 @@ bool at_tx_parse_ack(at_ack_t ack)
 			break;
 		}
 		case AT_ACK_WIFI_STATE:
-			result=esp_at_parse_wifi_state();
+			result=esp_wifi_parse_state(g_at_response);
 			break;
 		case AT_ACK_MQTT_CONNECT:
 			result=strstr(g_at_response,"+MQTTCONNECTED:0")!=NULL &&
@@ -596,64 +547,9 @@ static void run_active_periodic(void)
 	}
 }
 
-/*
- * WiFi 主动重连和断线宽限。返回 true 表示本周期仍由 WiFi 处理占用。
- */
-static bool at_process_wifi_reconnect(void)
-{
-	static uint8_t reconnect_waiting=0U;
-	static uint8_t down_started=0U;
-	static uint32_t down_since=0U;
-
-	if(reconnect_waiting)
-	{
-		if(at_take_event(AT_EVT_ACK))
-		{
-			at_log_esp_ack("wifi reconnect ok");
-			esp_at_set_wifi_state(WIFI_STATE_CONNECTED);
-			reconnect_waiting=0U;
-		}
-		else if(at_take_event(AT_EVT_ERROR))
-		{
-			at_log_esp_ack("wifi reconnect error");
-			reconnect_waiting=0U;
-		}
-		else if(at_command_timed_out(3000U))
-		{
-			at_log_at("timeout wifi reconnect");
-			reconnect_waiting=0U;
-		}
-		return true;
-	}
-
-	if(system_state_get_wifi()!=WIFI_STATE_CONNECTED &&
-	   system_state_get_wifi()!=WIFI_STATE_CONNECTING)
-	{
-		if(!down_started)
-		{
-			down_started=1U;
-			down_since=xTaskGetTickCount();
-			usart_print("[wifi]down timer start\n");
-		}
-
-		/* 先给 ESP 自己重连的宽限窗口，超时后才由 STM32 主动发命令。 */
-		if(!at_time_elapsed(down_since,WIFI_AUTO_RECONNECT_GRACE_MS))
-			return true;
-
-		down_started=0U;
-		usart_print("[periodic]wifi_checking:wifi disconnect\n");
-		esp_at_reconnect_wifi();
-		reconnect_waiting=1U;
-		return true;
-	}
-
-	down_started=0U;
-	return false;
-}
-
 static bool run_exception_condition(void)
 {
-	if(at_process_wifi_reconnect())
+	if(esp_wifi_poll())
 		return true;
 	if(esp_mqtt_poll())
 		return true;
@@ -702,27 +598,9 @@ static bool at_process_async_events(void)
 			at_log_esp_rx("mqtt disconnected");
 			mqtt_disconnected=true;
 		}
-
-		if(strncmp(ev.line,ESP_EVT_WIFI_CONNECTED,
-		           sizeof(ESP_EVT_WIFI_CONNECTED)-1U)==0)
+		else
 		{
-			at_log_esp_rx("wifi connected");
-			esp_at_set_wifi_state(WIFI_STATE_CONNECTING);
-			g_wifi_evt_at=xTaskGetTickCount();
-		}
-		else if(strncmp(ev.line,ESP_EVT_WIFI_GOT_IP,
-		                sizeof(ESP_EVT_WIFI_GOT_IP)-1U)==0)
-		{
-			at_log_esp_rx("wifi got ip");
-			esp_at_set_wifi_state(WIFI_STATE_CONNECTED);
-			g_wifi_evt_at=xTaskGetTickCount();
-		}
-		else if(strncmp(ev.line,ESP_EVT_WIFI_DISCONNECT,
-		                sizeof(ESP_EVT_WIFI_DISCONNECT)-1U)==0)
-		{
-			at_log_esp_rx("wifi disconnected");
-			esp_at_set_wifi_state(WIFI_STATE_DISCONNECT);
-			g_wifi_evt_at=xTaskGetTickCount();
+			(void)esp_wifi_on_async_event(ev.line);
 		}
 	}
 	return mqtt_disconnected;
