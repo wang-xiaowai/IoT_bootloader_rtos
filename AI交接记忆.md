@@ -2293,3 +2293,53 @@ PUSH {r4-r8,lr}      24 bytes
 - 属性回执 ACK 未触发错误恢复；
 - WiFi 断线重连和 MQTT 查询/订阅/重建仍正常；
 - `[LOG] dropped`、看门狗和任务栈高水位稳定。
+
+## 58. 2026-11-12 修复按键诊断突发导致日志丢包
+
+### 58.1 真机现象
+
+- 正常业务和 MQTT 回归无问题；
+- 只有按键触发运行时诊断时出现一次：
+  `[LOG] dropped=11 total=11`。
+
+### 58.2 根因
+
+一次诊断输出共 19 条日志：
+
+- 栈水位标题 1 条；
+- 8 个任务水位 8 条；
+- CPU 占用标题 1 条；
+- 8 个任务 + idle 的 CPU 占用 9 条。
+
+日志队列只有 8 个槽位，`key_task` 优先级为 4，`logger_task` 优先级为 2；
+诊断函数连续调用非阻塞 `usart_print()`，前 8 条入队后队列立即满，
+剩余 11 条被丢弃。`dropped=11` 与日志条数精确吻合。
+
+### 58.3 修复
+
+- `app/log_service.c/h` 新增 `usart_print_wait(string, timeout_ms)`：
+  - 队列满时 `vTaskDelay(1)` 让出 CPU；
+  - 等 `logger_task` 排空后再重试；
+  - 超过 20 ms 仍无法入队时才增加丢包计数；
+  - 共享 staging buffer 的复制和入队仍在同一临界区内完成。
+- 仅诊断路径改用有界等待：
+  - `debug_action.c` 的两条标题；
+  - `main.c` 的 8 条任务栈水位；
+  - `rt_time_stats.c` 的 CPU 占用行。
+- 普通业务日志仍使用非阻塞 `usart_print()`，不改变正常运行时的实时性。
+
+### 58.4 构建验证
+
+- 使用 `UV4 -b` 构建 `Target_AC6`：0 Error、0 Warning；
+- 当前 Program Size：
+  `Code=35764 RO-data=16712 RW-data=1340 ZI-data=12844`；
+- 构建日志：`Objects/project.build_log.htm`。
+
+### 58.5 下一个建议
+
+重新烧录后连续触发多次按键诊断，确认：
+
+- 栈水位和 CPU 占用信息完整输出；
+- `[LOG] dropped` 不再增加；
+- `key_task` 和 `logger_task` 栈高水位保持稳定；
+- MQTT 周期上报和下行回执不受诊断等待影响。

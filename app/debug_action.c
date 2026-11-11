@@ -9,8 +9,8 @@
  */
 void debug_action_dump_runtime(void)
 {
-	usart_print("[key] dump stack watermark\n");
+	usart_print_wait("[key] dump stack watermark\n",LOG_DIAGNOSTIC_TIMEOUT_MS);
 	dump_stack_watermark();
-	usart_print("[key] dump cpu usage\n");
+	usart_print_wait("[key] dump cpu usage\n",LOG_DIAGNOSTIC_TIMEOUT_MS);
 	dump_cpu_usage();
 }

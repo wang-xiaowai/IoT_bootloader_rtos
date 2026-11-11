@@ -39,9 +39,54 @@ void log_service_init(void)
 	configASSERT(g_log_queue!=NULL);
 }
 
-void usart_print(const char* string)
+static BaseType_t log_send_now(const char* string)
 {
 	size_t length;
+	BaseType_t sent;
+
+	/*
+	 * 多个任务可能同时写日志。临界区保护共享 staging buffer，
+	 * 同时保证复制和 xQueueSend() 看到的是同一条完整消息。
+	 */
+	taskENTER_CRITICAL();
+	length=strlen(string);
+	if(length>=(size_t)LOG_MESSAGE_MAX)
+		length=LOG_MESSAGE_MAX-1U;
+	g_log_staging.length=(uint16_t)length;
+	memcpy(g_log_staging.text,string,length);
+	g_log_staging.text[length]='\0';
+	sent=xQueueSend(g_log_queue,&g_log_staging,0);
+	taskEXIT_CRITICAL();
+	return sent;
+}
+
+static void log_count_drop(void)
+{
+	taskENTER_CRITICAL();
+	g_log_drop_count++;
+	taskEXIT_CRITICAL();
+}
+
+void usart_print(const char* string)
+{
+	if(string==NULL)
+		return;
+
+	if(g_log_queue==NULL || g_log_uart==NULL)
+	{
+		if(g_log_uart!=NULL)
+			(void)usart_send_string(g_log_uart,string);
+		return;
+	}
+
+	if(log_send_now(string)!=pdPASS)
+		log_count_drop();
+}
+
+void usart_print_wait(const char* string,uint32_t timeout_ms)
+{
+	TickType_t start_tick;
+	TickType_t timeout_ticks;
 
 	if(string==NULL)
 		return;
@@ -54,21 +99,23 @@ void usart_print(const char* string)
 	}
 
 	/*
-	 * 多个任务可能同时写日志。临界区保护共享 staging buffer，
-	 * 同时保证复制和 xQueueSend() 不会看到半条消息。
-	 * xQueueSend() 内部允许在临界区内触发调度，这里不再自己加锁。
+	 * 仅用于按键诊断等短时突发输出。队列满时主动让出 CPU，
+	 * 让低优先级 logger_task 有机会把消息送去 USART1。
+	 * 不能从 ISR 或调度器启动前调用。
 	 */
-	taskENTER_CRITICAL();
-	length=strlen(string);
-	if(length>=(size_t)LOG_MESSAGE_MAX)
-		length=LOG_MESSAGE_MAX-1U;
-	g_log_staging.length=(uint16_t)length;
-	memcpy(g_log_staging.text,string,length);
-	g_log_staging.text[length]='\0';
-
-	if(xQueueSend(g_log_queue,&g_log_staging,0)!=pdPASS)
-		g_log_drop_count++;
-	taskEXIT_CRITICAL();
+	start_tick=xTaskGetTickCount();
+	timeout_ticks=pdMS_TO_TICKS(timeout_ms);
+	for(;;)
+	{
+		if(log_send_now(string)==pdPASS)
+			return;
+		if((TickType_t)(xTaskGetTickCount()-start_tick)>=timeout_ticks)
+		{
+			log_count_drop();
+			return;
+		}
+		vTaskDelay(1U);
+	}
 }
 
 void log_task(void *param)

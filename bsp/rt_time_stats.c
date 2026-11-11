@@ -147,7 +147,7 @@ void dump_cpu_usage(void)
 	 */
 	if(n == 0U || total < 100U)
 	{
-		usart_print("[cpu] no stats\n");
+		usart_print_wait("[cpu] no stats\n",LOG_DIAGNOSTIC_TIMEOUT_MS);
 		return;
 	}
 
@@ -164,6 +164,6 @@ void dump_cpu_usage(void)
 		        s_status[i].pcTaskName,
 		        (unsigned long)s_status[i].ulRunTimeCounter,
 		        (unsigned long)(s_status[i].ulRunTimeCounter / total));
-		usart_print(s_buf);
+		usart_print_wait(s_buf,LOG_DIAGNOSTIC_TIMEOUT_MS);
 	}
 }

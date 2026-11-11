@@ -243,7 +243,7 @@ void dump_stack_watermark(void)
 		uint32_t water = uxTaskGetStackHighWaterMark(g_task_handles[i]);
 		static char buf[32];
 		sprintf(buf, "%s:%u\n", pcTaskGetName(g_task_handles[i]), (unsigned)water);
-		usart_print(buf);
+		usart_print_wait(buf,LOG_DIAGNOSTIC_TIMEOUT_MS);
 	}
 }
 
