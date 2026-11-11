@@ -2098,3 +2098,57 @@ esp_mqtt.c
 ### 54.5 下一个建议
 
 进入第 3 步：迁移 MQTT 上报构建、下行解析和属性回执，继续不把 AT 内部变量暴露给 MQTT 模块。
+
+
+## 55. 2026-11-12 修复 LED 任务日志栈溢出
+
+### 55.1 现场与根因
+
+- PC 通过 MQTT 下发 OTA_LED=1；
+- LED 已点亮，但没有输出 `OTA_LED_on`；
+- `vApplicationStackOverflowHook()` 的 `pcTaskName` 为 `led_task`；
+- 栈溢出 hook 停住后不再喂狗，IWDG 约 10 秒后复位；
+- `[wd] reset by iwdg` 是复位来源证据；
+- `watch_dog_init()` 在检测并打印 IWDG 标志后立即调用 `RCC_ClearFlag()`，
+  因此启动完成后直接看 `RCC_CSR` 看不到 IWDGRSTF 是正常的。
+
+确认过程：
+
+- 注释掉 LED 分支的 `usart_print("OTA_LED_on\n")` 后不再溢出；
+- 单步确认死在 `led_task -> usart_print -> xQueueGenericSend`；
+- `led_task` 仅分配 64 words；
+- 原 `usart_print()` 在调用者栈上声明 `log_message_t message`（约 74 B），
+  反汇编显示该函数约有 104 B 栈帧，再叠加 `xQueueGenericSend` 调用帧。
+
+因此不是递归，也不是 MQTT 解析问题，而是 LED 任务第一次执行日志分支时栈被压穿。
+
+### 55.2 修复
+
+- 在 `app/log_service.c` 增加服务内部静态 `g_log_staging`；
+- `usart_print()` 不再在调用者栈上分配 `log_message_t`；
+- 使用临界区串行化 staging buffer 的复制和入队；
+- 日志仍通过原来的 8 x 72 B 有界队列发送；
+- 修复后 `usart_print()` 反汇编只剩寄存器压栈，没有原来的 `SUB sp,#0x50` 大栈帧。
+
+### 55.3 边界
+
+- `usart_print()` 现在必须在任务或初始化上下文调用，不能从 ISR 调用；
+- 静态 staging buffer 占用约 74 B RAM，ZI 增加；
+- 日志队列满时仍会丢弃并报告 `[LOG] dropped=...`；
+- 需要真机验证 MQTT 下发 OTA_LED 时不再进入 overflow hook，并确认 LED 日志正常输出。
+
+### 55.4 构建验证
+
+- 使用 `UV4 -b` 构建 `Target_AC6`：0 Error、0 Warning。
+- 当前 Program Size：
+  `Code=35650 RO-data=16654 RW-data=1340 ZI-data=13180`。
+- 构建日志：`build_log_log_stack_fix.txt`。
+
+### 55.5 下一个建议
+
+真机复测 MQTT 下发 OTA_LED 路径，重点确认：
+
+- `led_task` 不再触发 `vApplicationStackOverflowHook`；
+- `OTA_LED_on` / `OTA_LED_0ff` 能正常输出；
+- `[LOG]` 丢包计数保持稳定；
+- `led_task` 栈高水位明显高于修复前。

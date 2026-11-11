@@ -104,7 +104,8 @@ USART2 发送也改为异步：
 - TX 缓冲排空后等待 TC 中断，表示最后一个字节真正发送完成；
 - TC 中断释放二值信号量，发送任务最多等待 200 ms；
 - USART1 和 USART2 共用异步 TX 引擎，但各自有独立的 TX ring 和完成信号量；
-- `usart_print()` 只把日志复制到 8 条消息、每条 72 B 的有界队列，队列满时丢弃并计数；
+- `usart_print()` 使用日志服务内部静态 staging buffer，再复制到 8 条消息、
+  每条 72 B 的有界队列；队列满时丢弃并计数，不占用调用者的大块栈空间；
 - `logger_task` 等待 USART1 TX 完成信号量时进入 Blocked，monitor_task 可以继续运行。
 
 串口实例和职责边界：

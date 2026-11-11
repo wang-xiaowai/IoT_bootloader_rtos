@@ -23,6 +23,13 @@ static usart_t *g_log_uart=NULL;
 static QueueHandle_t g_log_queue=NULL;
 static volatile uint32_t g_log_drop_count=0U;
 
+/*
+ * 日志消息缓冲由服务层持有，不能放在 usart_print() 的调用者栈上。
+ * led_task 等任务栈很小，原先的 log_message_t 局部变量会直接把栈压穿。
+ * usart_print() 只允许任务/初始化上下文调用，不允许 ISR 调用。
+ */
+static log_message_t g_log_staging;
+
 void log_service_init(void)
 {
 	g_log_uart=board_uart_log();
@@ -34,7 +41,6 @@ void log_service_init(void)
 
 void usart_print(const char* string)
 {
-	log_message_t message;
 	size_t length;
 
 	if(string==NULL)
@@ -47,15 +53,22 @@ void usart_print(const char* string)
 		return;
 	}
 
+	/*
+	 * 多个任务可能同时写日志。临界区保护共享 staging buffer，
+	 * 同时保证复制和 xQueueSend() 不会看到半条消息。
+	 * xQueueSend() 内部允许在临界区内触发调度，这里不再自己加锁。
+	 */
+	taskENTER_CRITICAL();
 	length=strlen(string);
 	if(length>=(size_t)LOG_MESSAGE_MAX)
 		length=LOG_MESSAGE_MAX-1U;
-	message.length=(uint16_t)length;
-	memcpy(message.text,string,length);
-	message.text[length]='\0';
+	g_log_staging.length=(uint16_t)length;
+	memcpy(g_log_staging.text,string,length);
+	g_log_staging.text[length]='\0';
 
-	if(xQueueSend(g_log_queue,&message,0)!=pdPASS)
+	if(xQueueSend(g_log_queue,&g_log_staging,0)!=pdPASS)
 		g_log_drop_count++;
+	taskEXIT_CRITICAL();
 }
 
 void log_task(void *param)
