@@ -1926,3 +1926,57 @@ st7789_task
 - `[LOG] dropped` 不再出现；
 - 启动阶段 `[AT]` / `[ESP ACK]` / `[ESP RX]` 顺序完整；
 - 队列容量调整没有导致日志截断。
+
+
+## 50. 2026-11-11 logger_task 优先级修正
+
+### 50.1 真机现象
+
+日志队列调整为 8 条 x 72 B 后，启动阶段仍偶尔出现：
+
+```text
+[LOG] dropped=3 total=3
+```
+
+把 `logger_task` 优先级从 1 改为 2 后，启动阶段不再丢日志。
+
+### 50.2 原因
+
+启动阶段 AT 任务连续推进命令，短时间内产生多条 `[AT]` / `[ESP ACK]` 日志。
+`logger_task` 优先级 1 时，经常要等到所有更高优先级任务都让出 CPU 才执行，
+队列在真正排空前就填满。
+
+提升到 2 后：
+
+- 仍低于 AT(4)、按键(4)、显示(3)、DHT11(5)；
+- 高于 LED(1) 和监控任务(0)；
+- AT 任务等待 ACK 时，logger_task 有更多机会及时发送日志。
+
+因此没有扩大队列 RAM，也消除了启动丢包。
+
+### 50.3 当前配置
+
+```text
+logger_task priority = 2
+LOG_QUEUE_LENGTH = 8
+LOG_MESSAGE_MAX = 72
+```
+
+### 50.4 构建验证
+
+- 使用 `UV4 -b` 构建 `Target_AC6`：0 Error、0 Warning。
+- 构建日志：`build_log_logger_priority.txt`。
+- 当前任务优先级：
+  - DHT11 5；
+  - AT 4；
+  - key 4；
+  - OLED/TFT 3；
+  - logger 2；
+  - LED 1；
+  - monitor 0。
+
+### 50.5 当前边界
+
+- logger 优先级 2 仍不会抢占 AT/显示任务，只在它们阻塞时运行；
+- 这是调度优先级的修正，不是队列扩容；
+- 后续若日志量继续增加，应先确认 `[LOG] dropped` 是否再次出现。

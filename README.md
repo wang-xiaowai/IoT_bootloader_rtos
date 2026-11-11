@@ -56,7 +56,7 @@ TX 与 RX 是两根独立的线，写进去不会自己收回来，反而可能�
 | `oled_task` | 3 | 96 | OLED 显示 |
 | `st7789_task` | 3 | 128 | 彩屏显示（最长阻塞，与 OLED 同档） |
 | `led_task` | 1 | 64 | LED 状态更新 |
-| `logger_task` | 1 | 128 | 从有界日志队列取消息，独占 USART1 发送 |
+| `logger_task` | 2 | 128 | 从有界日志队列取消息，独占 USART1 发送 |
 | `moniter_task` | 0 | 96 | heartbeat 监控，全部任务正常才喂狗 |
 
 `AT_task` 的 20 ms 周期现在只作为状态机定时器和故障恢复的兜底等待。串口接收链路为：

@@ -223,7 +223,8 @@ static void task_creat(void)
 		 xTaskCreate(st7789_task, "st7789_task", 128, 0, 3, &g_task_handles[4]) != pdPASS ||
 		 xTaskCreate(AT_task, "AT_task", 160, 0, 4, &g_task_handles[5]) != pdPASS   ||
 		 xTaskCreate(moniter_task, "dog_task", 96, 0, 0, &g_task_handles[6]) != pdPASS ||
-		 xTaskCreate(log_task, "logger_task", 128, 0, 1, &g_task_handles[7]) != pdPASS)
+		 /* 2：AT 等 ACK 时及时排空日志；仍低于显示和 AT 任务。 */
+		 xTaskCreate(log_task, "logger_task", 128, 0, 2, &g_task_handles[7]) != pdPASS)
 	{
 		/* 堆不够：vApplicationMallocFailedHook() 会先撞上并停住。 */
 		for( ;; )
