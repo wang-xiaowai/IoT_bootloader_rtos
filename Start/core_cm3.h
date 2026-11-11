@@ -742,6 +742,10 @@ typedef struct
   #define __ASM            __asm                                      /*!< asm keyword for ARM Compiler          */
   #define __INLINE         __inline                                   /*!< inline keyword for ARM Compiler       */
 
+#elif defined ( __ARMCC_VERSION ) && ( __ARMCC_VERSION >= 6010000 )  /*!< Arm Compiler 6 (armclang) */
+  #define __ASM            __asm                                      /*!< asm keyword for Arm Compiler 6        */
+  #define __INLINE         inline                                     /*!< inline keyword for Arm Compiler 6     */
+
 #elif defined ( __ICCARM__ )
   #define __ASM           __asm                                       /*!< asm keyword for IAR Compiler          */
   #define __INLINE        inline                                      /*!< inline keyword for IAR Compiler. Only avaiable in High optimization mode! */
@@ -1198,7 +1202,7 @@ extern uint32_t __STREXW(uint32_t value, uint32_t *addr);
 
 
 
-#elif (defined (__GNUC__)) /*------------------ GNU Compiler ---------------------*/
+#elif (defined (__GNUC__) || (defined (__ARMCC_VERSION) && (__ARMCC_VERSION >= 6010000))) /*------------------ GNU Compiler / Arm Compiler 6 ---------------------*/
 /* GNU gcc specific functions */
 
 static __INLINE void __enable_irq()               { __ASM volatile ("cpsie i"); }

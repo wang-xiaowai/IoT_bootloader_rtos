@@ -176,7 +176,7 @@ USART2 发送也改为异步：
 
 ## 构建
 
-- **Keil MDK**，Target `Target_AC6`，ArmClang（AC6）
+- **Keil MDK**，Target `Target_AC6`，ArmClang **V6.7**（AC6）
 - 烧录地址 `0x08000000`，长度 `0x10000`，Keil 直接 Download
 - **源码编码混合** —— 修改 `bsp/esp_at.c/.h` 时保持 GBK，其他源文件保持原编码；新增注释统一使用中文
 

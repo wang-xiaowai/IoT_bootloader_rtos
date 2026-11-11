@@ -39,7 +39,7 @@
 - 工作区已有多项用户修改和未跟踪设计文档；这些不是可随意清理的临时文件。不要执行 `git reset --hard`、`git checkout --` 或覆盖无关修改。
 - Keil 工程：`project.uvprojx`。
 - 当前主要 Target：`Target_AC6`。
-- 编译器：ArmClang 6.23（AC6）。
+- 编译器：ArmClang V6.7（AC6，以当前工程和 build log 为准）。
 - 优化等级：O1；工程 XML 中 `Optim=2`。
 - `core_cm3.c` 已从工程文件列表移除，`core_cm3.h`、启动汇编和系统文件仍保留。
 - 最新已核实构建：0 error、0 warning。
@@ -2431,3 +2431,39 @@ PUSH {r4-r8,lr}      24 bytes
 - WiFi 恢复后 MQTT 查询/订阅/重建正常；
 - 按诊断键时 `[LOG] dropped` 不再增加；
 - 各任务栈高水位和堆余量稳定。
+
+### 60.5 真机回归结论
+
+- 用户确认 WiFi 模块拆分后的真机回归通过；
+- 冷启动连接、断线重连、WiFi 恢复后的 MQTT 查询/订阅/重建均正常；
+- 按键诊断打印水位时日志不再丢失；
+- `esp_wifi` 阶段代码不再是“尚未真机验证”状态。
+
+## 61. 2026-11-12 固化 ArmClang V6.7 构建基线
+
+### 61.1 本轮实现
+
+- 提交 `Start/core_cm3.h` 的 AC6 兼容修改：
+  - 为 `__ARMCC_VERSION >= 6010000` 定义 `__ASM` / `__INLINE`；
+  - 让 CMSIS intrinsic 分支同时覆盖 ArmClang 6；
+- 固化 `project.uvprojx` 的当前工程配置：
+  - `Target_AC6` 使用 `V6.7`；
+  - 保留 `image.c/h`、字体和天气图标的当前文件顺序；
+  - 保留当前 Keil 生成的工程元数据。
+
+### 61.2 为什么这样做
+
+- 当前通过真机验证的固件就是用 ArmClang V6.7 构建的；
+- 如果继续把工程文件留在未提交状态，后续 diff 会混入工具链噪声，
+  其他人也无法确定应使用 V6.23 还是 V6.7；
+- `Start/core_cm3.h` 的 AC6 兼容分支是 V6.7 正常编译的必要条件，
+  不应继续作为隐藏的本地修改。
+
+### 61.3 当前基线
+
+- 编译器：ArmClang V6.7（AC6）；
+- Target：`Target_AC6`；
+- 最新构建：0 Error、0 Warning；
+- Program Size：
+  `Code=35932 RO-data=16740 RW-data=1340 ZI-data=12844`；
+- 构建日志：`Objects/project.build_log.htm`。
