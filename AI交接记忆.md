@@ -2001,3 +2001,44 @@ LOG_MESSAGE_MAX = 72
   - 第一阶段只计划新增 `bsp/esp_mqtt.c/h` 一对文件；
   - MQTT 模块不得直接访问 `g_at_events`、`g_at_response`、`g_wait_start`。
 - 当前只是设计，尚未开始迁移实现。
+
+
+## 53. 2026-11-11 AT 事务接口正式化
+
+### 53.1 本轮实现
+
+- `bsp/esp_at.h` 新增 AT 事务类型和接口：
+  - `at_tx_event_t`；
+  - `at_tx_start()`；
+  - `at_tx_take_event()`；
+  - `at_tx_timed_out()`；
+  - `at_tx_response()`。
+- 原有发送入口改为 `at_tx_start()`，保留语义日志标签。
+- 内部事件消费者继续使用私有 `at_take_event()`，公开接口只暴露结果类型。
+- 外部模块不再需要直接访问：
+  - `g_at_events`；
+  - `g_at_response`；
+  - `g_wait_start`。
+- 本阶段没有创建 `esp_mqtt.c/h`。
+
+### 53.2 边界
+
+```text
+esp_at.c
+  -> AT 事务发送/事件消费/超时/响应
+
+未来 esp_mqtt.c
+  -> 只依赖 at_tx_* 接口
+```
+
+### 53.3 构建验证
+
+- 使用 `UV4 -b` 构建 `Target_AC6`：0 Error、0 Warning。
+- 当前 Program Size：
+  `Code=35286 RO-data=16646 RW-data=1340 ZI-data=13100`。
+- 构建日志：`build_log_at_tx_interface.txt`。
+
+### 53.4 下一步
+
+进入 `esp_mqtt` 迁移第 2 步：新增 `bsp/esp_mqtt.c/h`，先迁移 MQTT 命令表、
+恢复状态和重试计数；AT 事务接口保持只读依赖。

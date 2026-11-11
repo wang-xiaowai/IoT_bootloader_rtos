@@ -180,3 +180,18 @@ esp_mqtt_on_downlink()
 - 模块接口不引入第二份 MQTT ready 状态。
 
 否则暂停拆分，先把 AT 事务接口整理干净。
+
+
+## 阶段 1 实施状态
+
+已完成 AT 事务接口暴露：
+
+```text
+at_tx_start()
+at_tx_take_event()
+at_tx_timed_out()
+at_tx_response()
+```
+
+这些接口位于 `bsp/esp_at.h`，实现仍在 `bsp/esp_at.c`。
+下一阶段才创建 `bsp/esp_mqtt.c/h` 并迁移 MQTT 命令和恢复状态。

@@ -85,6 +85,26 @@ static uint32_t at_take_event(uint32_t event_mask)
 	return taken;
 }
 
+bool at_tx_take_event(at_tx_event_t event)
+{
+	switch(event)
+	{
+		case AT_TX_EVENT_ACK:
+			return (at_take_event(AT_EVT_ACK)!=0U);
+		case AT_TX_EVENT_ERROR:
+			return (at_take_event(AT_EVT_ERROR)!=0U);
+		case AT_TX_EVENT_PROMPT:
+			return (at_take_event(AT_EVT_PROMPT)!=0U);
+		default:
+			return false;
+	}
+}
+
+const char *at_tx_response(void)
+{
+	return g_at_response;
+}
+
 static void at_log_event(const char *owner,const char *detail)
 {
 	char buf[80];
@@ -114,7 +134,6 @@ static char g_mqtt_event_buf[MQTT_EVENT_BUF_SIZE];
 static uint8_t g_mqtt_event_ready=0U;
 
 static void clear_at_response_events(void);
-static void at_send_command(const char *command,const char *log_tag);
 
 //项目表
 // matt_token 见 bsp/secrets.h（该文件不提交）
@@ -286,7 +305,7 @@ static bool esp_at_parse_wifi_state(void)
 */
 static void esp_at_reconnect_wifi(void)
 {
-	at_send_command(g_flow[3].cmd,"reconnect wifi");
+	at_tx_start(g_flow[3].cmd,"reconnect wifi");
 }
 /*
  * 解析 AT+MQTTCONN? 返回的 LinkID 0 状态。
@@ -504,7 +523,7 @@ static void esp_at_ack_mqtt_set(const char* id)
 	// 发送 AT 命令
 	static char cmd[256];
 	sprintf(cmd, "AT+MQTTPUB=0,\"%s\",\"%s\",0,0\r\n", ack_topic, ack_payload);
-	at_send_command(cmd,"ack mqtt downlink");
+	at_tx_start(cmd,"ack mqtt downlink");
 }
 /*
 esp回应消息判断
@@ -620,7 +639,7 @@ static const char *at_periodic_tag(uint32_t index)
 	}
 }
 
-static void at_send_command(const char *command,const char *log_tag)
+void at_tx_start(const char *command,const char *log_tag)
 {
 	at_log_at(log_tag);
 	clear_at_response_events();
@@ -636,6 +655,11 @@ static bool at_time_elapsed(uint32_t start_tick,uint32_t timeout_ms)
 static bool at_command_timed_out(uint32_t timeout_ms)
 {
 	return at_time_elapsed(g_wait_start,timeout_ms);
+}
+
+bool at_tx_timed_out(uint32_t timeout_ms)
+{
+	return at_command_timed_out(timeout_ms);
 }
 
 static mqtt_recovery_state_t g_mqtt_recovery_state=MQTT_REC_IDLE;
@@ -723,7 +747,7 @@ static bool run_mqtt_recovery(void)
 			/* 有符号差值判断截止时间，xTaskGetTickCount()回绕后仍然有效。 */
 			if(system_state_get_wifi()!=WIFI_STATE_CONNECTED || (int32_t)(xTaskGetTickCount()-g_mqtt_retry_at)<0)
 				return false;
-			at_send_command("AT+MQTTCONN?\r\n","query mqtt state");
+			at_tx_start("AT+MQTTCONN?\r\n","query mqtt state");
 			g_mqtt_recovery_state=MQTT_REC_QUERY_ACK;
 			return true;
 
@@ -745,7 +769,7 @@ static bool run_mqtt_recovery(void)
 				else if(mqtt_state==4U || mqtt_state==5U)
 				{
 					/* MQTT链路已恢复，但没有确认订阅，只补发订阅命令。 */
-					at_send_command(g_flow[BOOT_STEP_MQTT_SUBSCRIBE].cmd,at_boot_step_tag(BOOT_STEP_MQTT_SUBSCRIBE));
+					at_tx_start(g_flow[BOOT_STEP_MQTT_SUBSCRIBE].cmd,at_boot_step_tag(BOOT_STEP_MQTT_SUBSCRIBE));
 					g_mqtt_recovery_state=MQTT_REC_SUBSCRIBE_ACK;
 				}
 				else if(mqtt_state==3U && !g_mqtt_auto_reconnect_waited)
@@ -800,7 +824,7 @@ static bool run_mqtt_recovery(void)
 			if(system_state_get_wifi()!=WIFI_STATE_CONNECTED || (int32_t)(xTaskGetTickCount()-g_mqtt_retry_at)<0)
 				return false;
 			command=&g_flow[g_step];
-			at_send_command(command->cmd,at_boot_step_tag(g_step));
+			at_tx_start(command->cmd,at_boot_step_tag(g_step));
 			g_mqtt_recovery_state=MQTT_REC_REBUILD_ACK;
 			return true;
 
@@ -853,7 +877,7 @@ static void run_boot_flow(void)
 		switch(g_state)
 		{
 			case AT_SEND:
-				at_send_command(g_flow[g_step].cmd,at_boot_step_tag(g_step));
+				at_tx_start(g_flow[g_step].cmd,at_boot_step_tag(g_step));
 				g_state=AT_WAIT_ACK;										//切换状态
 			break;
 			case AT_WAIT_ACK:
@@ -1158,7 +1182,7 @@ static void at_schedule_periodic_command(void)
 			if(!system_state_get_mqtt_ready())continue;
 			if(!esp_at_build_mqtt_report())continue;
 		}
-		at_send_command(p->cmd,at_periodic_tag(i));
+		at_tx_start(p->cmd,at_periodic_tag(i));
 		active_idx=(int8_t)i;
 		return;
 	}
