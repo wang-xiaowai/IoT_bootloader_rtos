@@ -1513,3 +1513,63 @@ AT 命令的开始和结果消费两端已经统一。下一步可以在 `esp_at
 
 继续在 `esp_at.c` 内部整理 `AT_flow_task()`：把异步事件处理、启动流程、
 异常处理和周期命令调度分开，仍不新增文件，也不移动 MQTT 恢复状态机。
+
+
+## 43. 2026-11-11 拆分 AT_flow_task 编排
+
+### 43.1 本轮实现
+
+`AT_flow_task()` 拆成以下内部函数：
+
+- `at_report_event_drop()`：事件队列丢包日志；
+- `at_process_async_events()`：WiFi 异步状态和 MQTT 断开事件；
+- `at_capture_pc_downlink()`：捕获 PC 下发解析结果；
+- `at_process_active_periodic()`：处理当前活动的周期命令；
+- `at_process_mqtt_disconnect()`：把 MQTT 断开通知转成恢复请求；
+- `at_schedule_periodic_command()`：按周期表启动下一条命令。
+
+`AT_flow_task()` 现在只保留原有顺序：
+
+```text
+丢包日志
+  -> 异步事件
+  -> 启动流程未完成则执行启动流程
+  -> 捕获 PC 下发
+  -> 活动周期命令
+  -> MQTT 断开通知
+  -> 异常/恢复处理
+  -> 周期命令调度
+```
+
+### 43.2 为什么这样做
+
+原函数同时处理事件队列、启动流程、PC 下发、活动周期、MQTT 恢复和周期调度。
+拆开后每一段职责单一，排查“AT 串口当前被谁占用”时可以直接定位到对应阶段。
+
+本轮没有改变：
+
+- 调用顺序；
+- 超时值；
+- ACK/ERROR/prompt 优先级；
+- 周期命令启动规则；
+- MQTT 恢复流程。
+
+### 43.3 构建验证
+
+- 使用 `UV4 -b` 构建 `Target_AC6`：0 Error、0 Warning。
+- 当前 Program Size：
+  `Code=34326 RO-data=16262 RW-data=1336 ZI-data=12960`。
+- 构建日志：`build_log_at_flow_split.txt`。
+- 相比异常处理拆分版（Code=34246）增加约 80 bytes Code，RAM 不变。
+
+### 43.4 当前边界
+
+- 所有新函数仍是 `esp_at.c` 内部静态函数；
+- 未新增文件；
+- `run_mqtt_recovery()` 仍留在 `esp_at.c`；
+- AT 事务开始、事件消费、超时判断和任务编排现在已分层。
+
+### 43.5 下一个建议
+
+下一步可以在 `esp_at.c` 内部整理 MQTT 恢复状态机与 WiFi/AT 传输之间的接口，
+先明确“恢复状态机需要哪些 AT 操作”，再决定是否值得拆到独立模块。

@@ -974,76 +974,129 @@ static void clear_at_response_events(void)
 /*
  * 命令流执行的任务
  */
-void AT_flow_task(void)
+/*
+ * 事件队列丢包只在计数变化时打印一次，避免每轮 AT 调度都刷日志。
+ */
+static void at_report_event_drop(void)
 {
-	static uint32_t last_drop_cnt=0;
-
+	static uint32_t last_drop_cnt=0U;
 
 	if(g_event_drop_cnt!=last_drop_cnt)
 	{
-		last_drop_cnt=g_event_drop_cnt;
 		static char buf[20];
+		last_drop_cnt=g_event_drop_cnt;
 		sprintf(buf,"d_cnt:%u\n",last_drop_cnt);
 		usart_print(buf);
 	}
-	
+}
+
+/*
+ * 消费 ESP 异步事件：WiFi 状态变化和 MQTT 断开通知。
+ */
+static void at_process_async_events(void)
+{
 	esp_event_t ev;
-  while(xQueueReceive(g_event_queue,&ev,0)==pdPASS)
-  {
-      usart_print("[ev]");
-      usart_print(ev.line);
-			
-			if(strncmp(ev.line,ESP_EVT_MQTT_DISCONNECTED,
-                 sizeof(ESP_EVT_MQTT_DISCONNECTED)-1U)==0)		//esp异步上报mqtt失联
-      {
-          g_mqtt_disc_evt=1U;          /* 只置位 */
-      }
-			if(strncmp(ev.line,"WIFI CONNECTED",sizeof("WIFI CONNECTED")-1U)==0)
-			{
-				esp_at_set_wifi_state(WIFI_STATE_CONNECTING);      /* 关联上了，还没 IP */
-				g_wifi_evt_at=xTaskGetTickCount();
-			}else if(strncmp(ev.line,"WIFI GOT IP",sizeof("WIFI GOT IP")-1U)==0)
-      {
-				esp_at_set_wifi_state(WIFI_STATE_CONNECTED);
-				g_wifi_evt_at=xTaskGetTickCount();
-			}else if(strncmp(ev.line,"WIFI DISCONNECT",sizeof("WIFI DISCONNECT")-1U)==0)
-			{
-				esp_at_set_wifi_state(WIFI_STATE_DISCONNECT);
-				g_wifi_evt_at=xTaskGetTickCount();
-			}
-  }
-	if(!boot_done){run_boot_flow();return;}
-	
-	if(!parse_mqtt_set_state_flag&&run_pc_push_mqtt())		//锁存parse_mqtt_set_state_flag，只可以从0变1
+
+	while(xQueueReceive(g_event_queue,&ev,0)==pdPASS)
 	{
-		parse_mqtt_set_state_flag=true;
+		usart_print("[ev]");
+		usart_print(ev.line);
+
+		if(strncmp(ev.line,ESP_EVT_MQTT_DISCONNECTED,
+		           sizeof(ESP_EVT_MQTT_DISCONNECTED)-1U)==0)
+		{
+			g_mqtt_disc_evt=1U;
+		}
+
+		if(strncmp(ev.line,"WIFI CONNECTED",sizeof("WIFI CONNECTED")-1U)==0)
+		{
+			esp_at_set_wifi_state(WIFI_STATE_CONNECTING);
+			g_wifi_evt_at=xTaskGetTickCount();
+		}
+		else if(strncmp(ev.line,"WIFI GOT IP",sizeof("WIFI GOT IP")-1U)==0)
+		{
+			esp_at_set_wifi_state(WIFI_STATE_CONNECTED);
+			g_wifi_evt_at=xTaskGetTickCount();
+		}
+		else if(strncmp(ev.line,"WIFI DISCONNECT",sizeof("WIFI DISCONNECT")-1U)==0)
+		{
+			esp_at_set_wifi_state(WIFI_STATE_DISCONNECT);
+			g_wifi_evt_at=xTaskGetTickCount();
+		}
 	}
-	
-	if(active_idx>=0){run_active_periodic();return;}		//有任务在跑
-	
+}
+
+/*
+ * 只捕获 PC 下发结果，真正发送属性回执仍由异常处理阶段的
+ * at_process_mqtt_downlink() 完成，保持原调用顺序。
+ */
+static void at_capture_pc_downlink(void)
+{
+	if(!parse_mqtt_set_state_flag && run_pc_push_mqtt())
+		parse_mqtt_set_state_flag=true;
+}
+
+static bool at_process_active_periodic(void)
+{
+	if(active_idx<0)
+		return false;
+	run_active_periodic();
+	return true;
+}
+
+static void at_process_mqtt_disconnect(void)
+{
 	if(g_mqtt_disc_evt)
 	{
-		g_mqtt_disc_evt=0u;
-		mqtt_recovery_request();			//申请重连mqtt
+		g_mqtt_disc_evt=0U;
+		mqtt_recovery_request();
 	}
-	
-	if(run_exception_condition())return;			//处理例外的任务
-	
-	for(uint32_t i=0;i<PERIOIDC_COUNT;i++)		//串口空闲，按顺序挑一个“到期且就绪的”
+}
+
+/*
+ * 按原顺序扫描周期命令；一次只启动一条，等待 ACK 或超时后继续下一条。
+ */
+static void at_schedule_periodic_command(void)
+{
+	for(uint32_t i=0;i<PERIOIDC_COUNT;i++)
 	{
 		periodic_command_t *p=&g_periodic_check_flow[i];
-		if(p->need_wifi && system_state_get_wifi()!=WIFI_STATE_CONNECTED)continue;		//没就绪
-		if((xTaskGetTickCount()-p->last_run) < p->interval_ms)continue;			//没到期
+		if(p->need_wifi && system_state_get_wifi()!=WIFI_STATE_CONNECTED)continue;
+		if((xTaskGetTickCount()-p->last_run)<p->interval_ms)continue;
 		if(p->type==PERIODIC_MQTT_REPORT)
 		{
-			if(!system_state_get_mqtt_ready())continue;					//恢复完成前暂停上报，避免连续ERROR
-			if(!esp_at_build_mqtt_report())continue;	//没有有效DHT11数据时跳过
+			if(!system_state_get_mqtt_ready())continue;
+			if(!esp_at_build_mqtt_report())continue;
 		}
 		at_send_command(p->cmd,true);
-		active_idx=i;
+		active_idx=(int8_t)i;
 		static char buf[30];
 		snprintf(buf,sizeof(buf),"[periodic]active_idx:%d\n",active_idx);
 		usart_print(buf);
 		return;
 	}
+}
+
+void AT_flow_task(void)
+{
+	at_report_event_drop();
+	at_process_async_events();
+
+	if(!boot_done)
+	{
+		run_boot_flow();
+		return;
+	}
+
+	at_capture_pc_downlink();
+
+	if(at_process_active_periodic())
+		return;
+
+	at_process_mqtt_disconnect();
+
+	if(run_exception_condition())
+		return;
+
+	at_schedule_periodic_command();
 }

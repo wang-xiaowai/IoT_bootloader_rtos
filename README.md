@@ -78,6 +78,8 @@ AT 同步命令统一从 `at_send_command()` 启动：先清理上一笔 ACK/ERR
 `at_take_event(mask)` 统一消费，调用点仍决定各自的判断优先级。
 等待超时通过 `at_time_elapsed()` / `at_command_timed_out()` 统一判断；
 WiFi 重连、MQTT 回执等待和 PC 下发回执已拆成 `esp_at.c` 内部独立处理函数。
+`AT_flow_task()` 也已拆成异步事件、PC 下发捕获、活动周期、MQTT 断开、
+异常处理和周期调度几个内部阶段，任务入口只保留原顺序编排。
 
 USART2 发送也改为异步：
 
