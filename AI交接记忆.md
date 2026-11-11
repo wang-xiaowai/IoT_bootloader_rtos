@@ -1988,3 +1988,16 @@ LOG_MESSAGE_MAX = 72
 - 现有构建日志保留在本地磁盘，不删除。
 - 后续 `git status` 不再显示这些构建产物，减少误暂存和 diff 噪声。
 - `Start/core_cm3.h` 和 `project.uvprojx` 的本地修改继续保持未提交状态。
+
+
+## 52. 2026-11-11 esp_mqtt 边界设计
+
+- 新增设计文档：
+  `docs/superpowers/specs/2026-11-11-esp-mqtt-boundary-design.md`。
+- 设计结论：
+  - 不只搬 `run_mqtt_recovery()`，而是把 MQTT 命令表、恢复状态机、上报和下发作为
+    一个 MQTT 域整体迁移；
+  - `esp_at.c` 保留 AT 事务、WiFi、响应缓冲和启动编排；
+  - 第一阶段只计划新增 `bsp/esp_mqtt.c/h` 一对文件；
+  - MQTT 模块不得直接访问 `g_at_events`、`g_at_response`、`g_wait_start`。
+- 当前只是设计，尚未开始迁移实现。
