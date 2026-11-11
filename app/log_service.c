@@ -74,8 +74,6 @@ void usart_print(const char* string)
 
 	if(g_log_queue==NULL || g_log_uart==NULL)
 	{
-		if(g_log_uart!=NULL)
-			(void)usart_send_string(g_log_uart,string);
 		return;
 	}
 
@@ -93,8 +91,6 @@ void usart_print_wait(const char* string,uint32_t timeout_ms)
 
 	if(g_log_queue==NULL || g_log_uart==NULL)
 	{
-		if(g_log_uart!=NULL)
-			(void)usart_send_string(g_log_uart,string);
 		return;
 	}
 

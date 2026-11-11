@@ -2343,3 +2343,15 @@ PUSH {r4-r8,lr}      24 bytes
 - `[LOG] dropped` 不再增加；
 - `key_task` 和 `logger_task` 栈高水位保持稳定；
 - MQTT 周期上报和下行回执不受诊断等待影响。
+
+### 58.6 真机结论与未初始化退化路径简化
+
+- 用户真机连续触发按键诊断，确认日志不再丢失，水位和 CPU 占用信息完整；
+- 用户删除了 `usart_print()` / `usart_print_wait()` 在日志队列未创建时
+  直接调用 `usart_send_string()` 的阻塞退化路径；
+- 当前初始化顺序为 `board_init() -> log_service_init()`，且队列创建失败会由
+  `configASSERT()` 拦截，后续任务才开始调用日志接口，因此该退化路径不是必需；
+- 删除后构建：0 Error、0 Warning；
+- 当前 Program Size：
+  `Code=35744 RO-data=16716 RW-data=1340 ZI-data=12844`；
+- 构建日志：`Objects/project.build_log.htm`。
