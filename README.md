@@ -74,8 +74,10 @@ USART2 ISR 不再解析 `OK`、`ERROR`、`>` 或 MQTT 文本；`rxbuf`、`rx_len
 和 1024 B 的行缓冲；MQTT 下行单缓冲仍保留，但归属 `esp_at.c`。
 
 AT 同步命令统一从 `at_send_command()` 启动：先清理上一笔 ACK/ERROR/prompt
-和响应缓冲，再发送命令并按需记录等待起点。ACK/ERROR/prompt 通过
-`at_take_event(mask)` 统一消费，调用点仍决定各自的判断优先级。
+和响应缓冲，再发送命令并统一记录 `g_wait_start`。同一时刻只允许一笔同步
+AT 事务，因此 WiFi 重连和 MQTT 属性回执也复用该时间基准；WiFi 断线宽限
+仍使用自己的 `down_since` 计时。ACK/ERROR/prompt 通过 `at_take_event(mask)`
+统一消费，调用点仍决定各自的判断优先级。
 等待超时通过 `at_time_elapsed()` / `at_command_timed_out()` 统一判断；
 WiFi 重连、MQTT 回执等待和 PC 下发回执已拆成 `esp_at.c` 内部独立处理函数。
 `AT_flow_task()` 也已拆成异步事件、PC 下发捕获、活动周期、MQTT 断开、

@@ -1573,3 +1573,48 @@ AT 命令的开始和结果消费两端已经统一。下一步可以在 `esp_at
 
 下一步可以在 `esp_at.c` 内部整理 MQTT 恢复状态机与 WiFi/AT 传输之间的接口，
 先明确“恢复状态机需要哪些 AT 操作”，再决定是否值得拆到独立模块。
+
+
+## 44. 2026-11-11 统一 AT 命令时间基准
+
+### 44.1 本轮实现
+
+- `at_send_command()` 删除 `record_wait_start` 参数。
+- 每条同步 AT 命令发送后都统一更新 `g_wait_start`。
+- WiFi 重连命令不再维护 `reconnect_start`，改用 `at_command_timed_out(3000U)`。
+- MQTT 属性回执不再维护 `started_at`：
+  - 删除 `at_mqtt_reply_wait_t`；
+  - 只保留 `g_mqtt_reply_waiting`；
+  - 超时改用 `at_command_timed_out(1500U)`。
+- WiFi 断线宽限仍保留 `down_since` 和 `at_time_elapsed()`：
+  - 它不是 AT 命令等待；
+  - 起点是 WiFi 断开，而不是命令发送。
+
+### 44.2 设计依据
+
+当前 `AT_flow_task()` 保证同一时刻最多一笔同步 AT 命令在等待 ACK/ERROR，
+因此所有命令共用 `g_wait_start` 是成立的。这样避免了每个命令状态机各自维护
+等待起点，也避免遗漏更新时间戳。
+
+`g_wait_start` 只表示“当前 AT 命令开始时间”；WiFi 自动重连宽限属于普通
+定时器，不混入该变量，避免破坏语义。
+
+### 44.3 构建验证
+
+- 使用 `UV4 -b` 构建 `Target_AC6`：0 Error、0 Warning。
+- 当前 Program Size：
+  `Code=34254 RO-data=16262 RW-data=1336 ZI-data=12944`。
+- 构建日志：`build_log_single_at_timestamp.txt`。
+- 相比 AT 任务编排版（Code=34326、ZI=12960）：
+  Code 减少约 72 bytes，ZI 减少 16 bytes。
+
+### 44.4 当前边界
+
+- 单时间基准依赖“同一时刻只有一个同步 AT 命令”的约束；
+- 如果以后允许并发 AT 事务，需要改为显式 `at_transaction_t` 或将等待起点传给调用方；
+- MQTT 恢复状态机仍在 `esp_at.c`。
+
+### 44.5 下一个建议
+
+暂时停止继续拆小结构，优先评估是否真正需要 MQTT 独立模块。只有确认 AT
+传输层需要多个并发事务或独立测试时，再引入事务对象；否则继续拆只会增加抽象。

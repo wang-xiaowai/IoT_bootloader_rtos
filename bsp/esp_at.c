@@ -79,7 +79,7 @@ static char g_mqtt_event_buf[MQTT_EVENT_BUF_SIZE];
 static uint8_t g_mqtt_event_ready=0U;
 
 static void clear_at_response_events(void);
-static void at_send_command(const char *command,bool record_wait_start);
+static void at_send_command(const char *command);
 
 //项目表
 // matt_token 见 bsp/secrets.h（该文件不提交）
@@ -240,7 +240,7 @@ static bool esp_at_parse_wifi_state(void)
 */
 static void esp_at_reconnect_wifi(void)
 {
-	at_send_command(g_flow[3].cmd,false);
+	at_send_command(g_flow[3].cmd);
 }
 /*
  * 解析 AT+MQTTCONN? 返回的 LinkID 0 状态。
@@ -448,7 +448,7 @@ static void esp_at_ack_mqtt_set(const char* id)
 	// 发送 AT 命令
 	static char cmd[256];
 	sprintf(cmd, "AT+MQTTPUB=0,\"%s\",\"%s\",0,0\r\n", ack_topic, ack_payload);
-	at_send_command(cmd,false);
+	at_send_command(cmd);
 }
 /*
 esp回应消息判断
@@ -518,16 +518,14 @@ static uint32_t  g_wait_start=0;
 static int8_t   active_idx=-1;
 
 /*
- * 所有需要等待 ACK 的同步 AT 命令都从同一入口启动：
- * 先清掉上一条命令遗留的 ACK/ERROR/prompt 和响应长度，再发送并记录等待起点。
- * WiFi 重连和 MQTT 回执有各自的等待计时，因此可只清响应和发送，不覆盖 g_wait_start。
+ * 当前同一时刻只允许一笔同步 AT 命令在等待，因此所有命令共用 g_wait_start。
+ * 发送前清旧响应，发送后记录本次命令起点。
  */
-static void at_send_command(const char *command,bool record_wait_start)
+static void at_send_command(const char *command)
 {
 	clear_at_response_events();
 	(void)usart_send_string(g_esp_uart,command);
-	if(record_wait_start)
-		g_wait_start=xTaskGetTickCount();
+	g_wait_start=xTaskGetTickCount();
 }
 
 static bool at_time_elapsed(uint32_t start_tick,uint32_t timeout_ms)
@@ -625,7 +623,7 @@ static bool run_mqtt_recovery(void)
 			/* 有符号差值判断截止时间，xTaskGetTickCount()回绕后仍然有效。 */
 			if(system_state_get_wifi()!=WIFI_STATE_CONNECTED || (int32_t)(xTaskGetTickCount()-g_mqtt_retry_at)<0)
 				return false;
-			at_send_command("AT+MQTTCONN?\r\n",true);
+			at_send_command("AT+MQTTCONN?\r\n");
 			g_mqtt_recovery_state=MQTT_REC_QUERY_ACK;
 			return true;
 
@@ -647,7 +645,7 @@ static bool run_mqtt_recovery(void)
 				else if(mqtt_state==4U || mqtt_state==5U)
 				{
 					/* MQTT链路已恢复，但没有确认订阅，只补发订阅命令。 */
-					at_send_command(g_flow[BOOT_STEP_MQTT_SUBSCRIBE].cmd,true);
+					at_send_command(g_flow[BOOT_STEP_MQTT_SUBSCRIBE].cmd);
 					g_mqtt_recovery_state=MQTT_REC_SUBSCRIBE_ACK;
 				}
 				else if(mqtt_state==3U && !g_mqtt_auto_reconnect_waited)
@@ -703,7 +701,7 @@ static bool run_mqtt_recovery(void)
 			if(system_state_get_wifi()!=WIFI_STATE_CONNECTED || (int32_t)(xTaskGetTickCount()-g_mqtt_retry_at)<0)
 				return false;
 			command=&g_flow[g_step];
-			at_send_command(command->cmd,true);
+			at_send_command(command->cmd);
 			g_mqtt_recovery_state=MQTT_REC_REBUILD_ACK;
 			return true;
 
@@ -756,7 +754,7 @@ static void run_boot_flow(void)
 		switch(g_state)
 		{
 			case AT_SEND:
-				at_send_command(g_flow[g_step].cmd,true);
+				at_send_command(g_flow[g_step].cmd);
 				g_state=AT_WAIT_ACK;										//切换状态
 				static char buf[20];
 				snprintf(buf,sizeof(buf),"[boot]step:%d\n",g_step);
@@ -849,13 +847,7 @@ static bool run_pc_push_mqtt(void)
 /*
  * 处理例外的任务，wifi断线，mqtt断线，mqtt下发
  */
-typedef struct
-{
-	uint8_t waiting;
-	uint32_t started_at;
-}at_mqtt_reply_wait_t;
-
-static at_mqtt_reply_wait_t g_mqtt_reply_wait={0};
+static uint8_t g_mqtt_reply_waiting=0U;
 
 /*
  * WiFi 主动重连和断线宽限。返回 true 表示本周期仍由 WiFi 处理占用。
@@ -863,7 +855,6 @@ static at_mqtt_reply_wait_t g_mqtt_reply_wait={0};
 static bool at_process_wifi_reconnect(void)
 {
 	static uint8_t reconnect_waiting=0U;
-	static uint32_t reconnect_start=0U;
 	static uint8_t down_started=0U;
 	static uint32_t down_since=0U;
 
@@ -878,7 +869,7 @@ static bool at_process_wifi_reconnect(void)
 		{
 			reconnect_waiting=0U;
 		}
-		else if(at_time_elapsed(reconnect_start,3000U))
+		else if(at_command_timed_out(3000U))
 		{
 			reconnect_waiting=0U;
 		}
@@ -903,7 +894,6 @@ static bool at_process_wifi_reconnect(void)
 		usart_print("[periodic]wifi_checking:wifi disconnect\n");
 		esp_at_reconnect_wifi();
 		reconnect_waiting=1U;
-		reconnect_start=xTaskGetTickCount();
 		return true;
 	}
 
@@ -916,21 +906,21 @@ static bool at_process_wifi_reconnect(void)
  */
 static bool at_process_mqtt_reply_wait(void)
 {
-	if(!g_mqtt_reply_wait.waiting)
+	if(!g_mqtt_reply_waiting)
 		return false;
 
 	if(at_take_event(AT_EVT_ACK))
 	{
-		g_mqtt_reply_wait.waiting=0U;
+		g_mqtt_reply_waiting=0U;
 	}
 	else if(at_take_event(AT_EVT_ERROR))
 	{
-		g_mqtt_reply_wait.waiting=0U;
+		g_mqtt_reply_waiting=0U;
 		mqtt_recovery_request();
 	}
-	else if(at_time_elapsed(g_mqtt_reply_wait.started_at,1500U))
+	else if(at_command_timed_out(1500U))
 	{
-		g_mqtt_reply_wait.waiting=0U;
+		g_mqtt_reply_waiting=0U;
 		mqtt_recovery_request();
 	}
 	return true;
@@ -946,8 +936,7 @@ static bool at_process_mqtt_downlink(void)
 
 	parse_mqtt_set_state_flag=0;
 	esp_at_ack_mqtt_set(id_str);
-	g_mqtt_reply_wait.waiting=1U;
-	g_mqtt_reply_wait.started_at=xTaskGetTickCount();
+	g_mqtt_reply_waiting=1U;
 	return true;
 }
 
@@ -1068,7 +1057,7 @@ static void at_schedule_periodic_command(void)
 			if(!system_state_get_mqtt_ready())continue;
 			if(!esp_at_build_mqtt_report())continue;
 		}
-		at_send_command(p->cmd,true);
+		at_send_command(p->cmd);
 		active_idx=(int8_t)i;
 		static char buf[30];
 		snprintf(buf,sizeof(buf),"[periodic]active_idx:%d\n",active_idx);
