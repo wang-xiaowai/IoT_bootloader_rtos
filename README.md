@@ -96,6 +96,7 @@ AT/MQTT 调试日志通过异步日志队列输出，按归属分类：
   `mqtt disconnected`、`ota_led=...`。
 
 不打印完整 AT 命令、WiFi SSID、MQTT 主题或凭据。
+日志队列发生丢弃时，监控任务会输出 `[LOG] dropped=... total=...`。
 
 USART2 发送也改为异步：
 

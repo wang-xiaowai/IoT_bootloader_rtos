@@ -160,6 +160,19 @@ static void moniter_task(void *param)
 
      now = xTaskGetTickCount();
 
+     {
+       static uint32_t last_log_drop=0U;
+       uint32_t log_drop=log_drop_count();
+       if(log_drop!=last_log_drop)
+       {
+         static char log_buf[48];
+         snprintf(log_buf,sizeof(log_buf),"[LOG] dropped=%lu total=%lu\n",
+                  (unsigned long)(log_drop-last_log_drop),(unsigned long)log_drop);
+         usart_print(log_buf);
+         last_log_drop=log_drop;
+       }
+     }
+
      if((now - g_hb_led) > pdMS_TO_TICKS(1500))
      {
        ok = 0U;
