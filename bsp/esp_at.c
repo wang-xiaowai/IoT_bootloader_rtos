@@ -14,8 +14,6 @@
 #include "system_state.h"
 #include "cloud_data_service.h"
 
-#define ESP_EVT_MQTT_DISCONNECTED  "+MQTTDISCONNECTED"
-
 #define AT_RESPONSE_MAX 1024U
 #define AT_LINE_MAX 1024U
 #define AT_EVT_ACK       ((uint32_t)0x00000001UL)
@@ -27,10 +25,6 @@ typedef enum {
 	AT_SEND,
 	AT_WAIT_ACK,
 }at_step_t;
-
-//espAT消息响应类型
-
-
 //启动流程，一次性命令,具体发一行命令所需参数：命令，超时时间，响应
 typedef struct{
 	const char* cmd;
@@ -179,33 +173,6 @@ void esp_at_init(void)
 	}
 }
 /*
- * 解析 AT+MQTTCONN? 返回的 LinkID 0 状态。
- * 常用状态：3=已断开，4/5=已连接但没有确认订阅，6=已连接且已有订阅。
- */
-static bool esp_at_parse_mqtt_state(uint8_t* state)
-{
-	const char* p=strstr((const char*)g_at_response,"+MQTTCONN:0,");
-
-	if(p==NULL || state==NULL)
-		return false;
-	p+=sizeof("+MQTTCONN:0,")-1;
-	/* ESP-AT当前定义的MQTT状态只有0~6，直接解析可减少Flash占用。 */
-	if(*p<'0' || *p>'6')
-		return false;
-
-	*state=(uint8_t)(*p-'0');
-	{
-		char detail[32];
-		snprintf(detail,sizeof(detail),"mqtt state=%u",(unsigned int)*state);
-		at_log_esp_ack(detail);
-	}
-	if(*state == 6)
-	{
-		usart_print("MQTT connected\r\n");
-	}
-	return true;
-}
-/*
  * AT receive path:
  *   USART2 ISR -> byte ring -> AT task line assembler -> g_at_events / event queue
  * The ISR no longer parses protocol text or owns a response buffer.
@@ -236,9 +203,7 @@ static void esp_at_response_append(const char *line)
 
 static bool esp_at_is_async_line(const char *line)
 {
-	return strncmp(line,ESP_EVT_MQTT_DISCONNECTED,
-	               sizeof(ESP_EVT_MQTT_DISCONNECTED)-1U)==0 ||
-	       esp_wifi_is_async_line(line);
+	return esp_wifi_is_async_line(line) || esp_mqtt_is_async_line(line);
 }
 
 volatile uint32_t g_event_drop_cnt;
@@ -280,9 +245,8 @@ static bool esp_at_rx_handle_line(void)
 		g_at_events|=AT_EVT_ERROR;
 		event=true;
 	}
-	else if(strncmp(g_at_line,"+MQTTSUBRECV",12U)==0)
+	else if(esp_mqtt_on_line(g_at_line,g_at_line_len))
 	{
-		esp_mqtt_on_downlink(g_at_line,g_at_line_len);
 		event=true;
 	}
 	else if(esp_at_is_async_line(g_at_line))
@@ -415,7 +379,6 @@ bool at_tx_parse_ack(at_ack_t ack)
 static uint8_t g_step=0,boot_done=0;
 static uint32_t  g_wait_start=0;
 static int8_t   active_idx=-1;
-
 /*
  * 当前同一时刻只允许一笔同步 AT 命令在等待，因此所有命令共用 g_wait_start。
  * 发送前清旧响应，发送后记录本次命令起点。
@@ -562,10 +525,6 @@ static void clear_at_response_events(void)
 	(void)at_take_event(AT_EVT_ACK|AT_EVT_ERROR|AT_EVT_PROMPT);
 	g_at_response_len=0U;
 }
-
-/*
- * 命令流执行的任务
- */
 /*
  * 事件队列丢包只在计数变化时打印一次，避免每轮 AT 调度都刷日志。
  */
@@ -592,16 +551,10 @@ static bool at_process_async_events(void)
 
 	while(xQueueReceive(g_event_queue,&ev,0)==pdPASS)
 	{
-		if(strncmp(ev.line,ESP_EVT_MQTT_DISCONNECTED,
-		           sizeof(ESP_EVT_MQTT_DISCONNECTED)-1U)==0)
-		{
-			at_log_esp_rx("mqtt disconnected");
+		if(esp_wifi_on_async_event(ev.line))
+			continue;
+		if(esp_mqtt_on_async_event(ev.line))
 			mqtt_disconnected=true;
-		}
-		else
-		{
-			(void)esp_wifi_on_async_event(ev.line);
-		}
 	}
 	return mqtt_disconnected;
 }

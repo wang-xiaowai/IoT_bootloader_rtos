@@ -2467,3 +2467,34 @@ PUSH {r4-r8,lr}      24 bytes
 - Program Size：
   `Code=35932 RO-data=16740 RW-data=1340 ZI-data=12844`；
 - 构建日志：`Objects/project.build_log.htm`。
+
+## 62. 2026-11-12 AT 层移除 MQTT 事件字符串识别
+
+### 62.1 本轮实现
+
+- 将 `+MQTTDISCONNECTED` 的定义和识别从 `esp_at.c` 移到 `esp_mqtt.c`；
+- 将 `+MQTTSUBRECV` 的识别和下行分发从 `esp_at.c` 移到
+  `esp_mqtt_on_line()`；
+- `esp_at.c` 的异步事件处理现在只调用：
+  - `esp_wifi_on_async_event()`；
+  - `esp_mqtt_on_async_event()`；
+- `esp_at.c` 的异步行分类只调用：
+  - `esp_wifi_is_async_line()`；
+  - `esp_mqtt_is_async_line()`；
+- `esp_at.c` 不再包含 MQTT 事件字符串或下行前缀。
+
+### 62.2 当前边界
+
+- WiFi/MQTT 事件字符串和业务状态已归属各自模块；
+- `esp_at.c` 仍保留启动命令表、周期命令表和通用的
+  `AT_ACK_WIFI_STATE` / `AT_ACK_MQTT_CONNECT` 事务类型；
+- 如果要把 AT 做成严格的“纯传输层”，下一步需要把 WiFi 启动/周期查询和
+  MQTT 连接 ACK 的语义解析进一步迁入对应模块；
+- 本轮不改变启动顺序、周期、超时和重试参数。
+
+### 62.3 构建验证
+
+- 使用 `UV4 -b` 构建 `Target_AC6`：0 Error、0 Warning；
+- 当前 Program Size：
+  `Code=35928 RO-data=16756 RW-data=1340 ZI-data=12844`；
+- 构建日志：`Objects/project.build_log.htm`。

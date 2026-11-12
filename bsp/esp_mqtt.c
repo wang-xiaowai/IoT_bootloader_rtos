@@ -14,6 +14,8 @@
 #define MQTT_REPORT_COMMAND_SIZE     256U
 #define MQTT_DOWNLINK_ACK_TIMEOUT_MS 1500U
 
+#define ESP_EVT_MQTT_DISCONNECTED "+MQTTDISCONNECTED"
+
 typedef struct
 {
 	const char *cmd;
@@ -135,6 +137,33 @@ static bool mqtt_parse_downlink(char *id,uint16_t *state)
 	if(*state_start<'0' || *state_start>'9')
 		return false;
 	*state=(uint16_t)atoi(state_start);
+	return true;
+}
+
+bool esp_mqtt_on_async_event(const char *line)
+{
+	if(line==NULL)
+		return false;
+	if(strncmp(line,ESP_EVT_MQTT_DISCONNECTED,
+	           sizeof(ESP_EVT_MQTT_DISCONNECTED)-1U)!=0)
+		return false;
+
+	mqtt_log_rx("mqtt disconnected");
+	return true;
+}
+
+bool esp_mqtt_is_async_line(const char *line)
+{
+	return line!=NULL &&
+	       strncmp(line,ESP_EVT_MQTT_DISCONNECTED,
+	               sizeof(ESP_EVT_MQTT_DISCONNECTED)-1U)==0;
+}
+
+bool esp_mqtt_on_line(const char *line,uint16_t len)
+{
+	if(line==NULL || strncmp(line,"+MQTTSUBRECV",12U)!=0)
+		return false;
+	esp_mqtt_on_downlink(line,len);
 	return true;
 }
 

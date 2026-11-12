@@ -82,9 +82,10 @@ WiFi 重连由 `esp_wifi_poll()` 推进，MQTT 回执和下行由 `esp_mqtt_poll
 `esp_at.c` 只保留串行事务编排。
 `AT_flow_task()` 也已拆成异步事件、PC 下发捕获、活动周期、MQTT 断开、
 异常处理和周期调度几个内部阶段，任务入口只保留原顺序编排。
-WiFi/MQTT 异步事件字符串统一由 `ESP_EVT_*` 宏定义；MQTT 断开通知由
-`AT_flow_task()` 内部的 `mqtt_disconnect_pending` 锁存，等启动流程和活动命令
-释放 AT 串口后再触发恢复。
+WiFi/MQTT 异步事件字符串分别归 `esp_wifi.c` / `esp_mqtt.c` 所有；
+`esp_at.c` 只调用 `esp_wifi_is_async_line()`、`esp_mqtt_is_async_line()`
+以及对应的消费接口，不包含协议前缀判断。MQTT 断开通知由 `AT_flow_task()`
+内部的 `mqtt_disconnect_pending` 锁存，等启动流程和活动命令释放 AT 串口后再触发恢复。
 
 AT/MQTT 调试日志通过异步日志队列输出，按归属分类：
 
