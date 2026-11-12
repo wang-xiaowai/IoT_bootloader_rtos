@@ -2151,4 +2151,90 @@ esp_mqtt.c
 - `led_task` 不再触发 `vApplicationStackOverflowHook`；
 - `OTA_LED_on` / `OTA_LED_0ff` 能正常输出；
 - `[LOG]` 丢包计数保持稳定；
-- `led_task` 栈高水位明显高于修复前。
+- 在相同 OTA_LED 路径下，`led_task` 栈高水位保持为正且不继续下降。
+
+
+## 56. 2026-11-12 栈高水位单位与当前状态补充
+
+### 56.1 高水位单位
+
+`uxTaskGetStackHighWaterMark()` 返回的是剩余 **words**，不是 bytes。
+
+当前 Cortex-M3 上：
+
+```text
+1 word = 4 bytes
+30 words 剩余 = 120 bytes 剩余
+```
+
+这表示任务栈最深时仍有约 120 bytes，不是“省了 120 bytes”。
+
+`led_task` 分配栈为：
+
+```text
+64 words = 256 bytes
+```
+
+若高水位显示 30 words，则历史峰值使用约：
+
+```text
+64 - 30 = 34 words = 136 bytes
+```
+
+### 56.2 74 B 结构体与反汇编差值
+
+修复前的 `log_message_t` 大小约：
+
+```text
+uint16_t length + char text[72] = 74 bytes
+```
+
+但编译器为 `usart_print()` 生成的栈帧是：
+
+```text
+PUSH {r4-r8,lr}      24 bytes
+SUB sp, sp, #0x50    80 bytes
+合计约 104 bytes
+```
+
+修复后反汇编只剩：
+
+```text
+PUSH {r4-r8,lr}      24 bytes
+```
+
+也就是主要省掉了约 80 bytes 的调用者任务栈，而不是结构体大小的 74 bytes；
+`xQueueGenericSend()` 自身的调用栈仍存在。
+
+高水位 36 和 30 的差异也不能直接解释为“省了 120 bytes”：
+
+- 36/30 都是剩余 words；
+- 两次测量必须来自完全相同的 OTA_LED 路径才有可比性；
+- 旧值可能来自未执行日志分支的正常路径，不能代表修复前日志路径的峰值。
+
+### 56.3 静态内存变化
+
+- `g_log_staging` 位于 `app/log_service.c` 的 `.bss`；
+- map 记录大小约 74 bytes；
+- 这部分 RAM 从调用者任务栈转移到了日志服务静态内存；
+- 因此 ZI-data 会增加，但 `led_task` 不再承担 74/80 bytes 的日志消息栈帧。
+
+### 56.4 RCC_CSR 标志
+
+`Hardware/watch_dog.c` 在启动时：
+
+1. 检测 `RCC_FLAG_IWDGRST`；
+2. 打印 `[wd] reset by iwdg`；
+3. 调用 `RCC_ClearFlag()`。
+
+所以启动完成后直接查看 `RCC->CSR`，IWDGRSTF 已经为 0 是正常的；
+`[wd] reset by iwdg` 日志才是复位来源的现场证据。
+
+### 56.5 当前构建与工作区
+
+- 提交：`652a62a fix: 修复日志入队导致的 LED 栈溢出`；
+- Program Size：
+  `Code=35650 RO-data=16654 RW-data=1340 ZI-data=13180`；
+- 当前未提交本地文件仍为：
+  - `Start/core_cm3.h`；
+  - `project.uvprojx`。
