@@ -120,10 +120,6 @@ typedef enum{
 #define PERIODIC_WIFI_STATE_INDEX   0U
 #define PERIODIC_MQTT_REPORT_INDEX  1U
 
-
-
-/* 启动表中 MQTT 配置段的下标，完整兜底恢复时直接复用原命令和超时时间。 */
-
 //周期性查询命令
 typedef struct{
 	const char* cmd;			  //命令
@@ -134,7 +130,6 @@ typedef struct{
 	uint8_t  need_wifi;			//是否需要联网
 	periodic_type_t type;		//固定命令或动态MQTT上报
 }periodic_command_t;
-
 
 //查询状态
 static periodic_command_t g_periodic_check_flow[]={
@@ -147,7 +142,7 @@ static periodic_command_t g_periodic_check_flow[]={
 };
 
 #define PERIOIDC_COUNT (sizeof(g_periodic_check_flow)/sizeof(g_periodic_check_flow[0]))		//周期任务数量
-	
+
 void esp_at_init(void)
 {
 	uint32_t i;
