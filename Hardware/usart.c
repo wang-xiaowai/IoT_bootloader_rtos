@@ -85,44 +85,7 @@ void usart_tx_interrupt_init(usart_t* x_urt)
 	usart_nvic_config(x_urt);
 }
 
-static bool usart_wait_ack(usart_t* x_urt,uint16_t USART_FLAG,uint32_t timeout_ms)
-{
-	uint32_t start = DWT_Tick_Get();
-	uint32_t target_tick = timeout_ms*(SystemCoreClock/1000);
-	while (!USART_GetFlagStatus(x_urt->usart, USART_FLAG))
-	{
-		if(DWT_Tick_Get()-start>target_tick)		//超时任未应答
-		{
-			return false;
-		}
-	}
-	return true;
-}
-
-static bool usart_send_char(usart_t* x_urt,char ch)
-{
-	if(!usart_wait_ack(x_urt,USART_FLAG_TXE,100))			//等发送寄存器空
-	{
-		return false;
-	}
-	USART_SendData(x_urt->usart,ch);
-	return true;
-}
-static bool usart_send_string_raw(usart_t* x_urt,const char* string)
-{
-	for(uint16_t i=0;string[i]!='\0';i++)
-	{
-		if(!usart_send_char(x_urt,string[i]))
-			return false;
-	}
-	if(!usart_wait_ack(x_urt,USART_FLAG_TC,100))			//等待发送完成
-	{
-		return false;
-	}
-	return true;
-}
-
-static bool usart_send_string_async(usart_t* x_urt,const char* string)
+bool usart_send_string(usart_t* x_urt,const char* string)
 {
 	size_t length;
 	uint16_t used;
@@ -164,17 +127,6 @@ static bool usart_send_string_async(usart_t* x_urt,const char* string)
 
 	return xSemaphoreTake(x_urt->tx_done,
 	                       pdMS_TO_TICKS(USART_TX_TIMEOUT_MS))==pdTRUE;
-}
-
-bool usart_send_string(usart_t* x_urt,const char* string)
-{
-	if(x_urt==NULL || string==NULL)
-		return false;
-
-	if(x_urt->usart==USART1 || x_urt->usart==USART2)
-		return usart_send_string_async(x_urt,string);
-
-	return usart_send_string_raw(x_urt,string);
 }
 
 void usart_rx_set_notify_task(TaskHandle_t task_handle)
